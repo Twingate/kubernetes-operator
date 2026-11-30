@@ -30,8 +30,6 @@ spec:
                   message: "PostgreSQL Resource address can't be a wildcard or a CIDR range"
                 - rule: self.type != "PostgreSQL" || !has(self.downstream) || self.downstream.tlsMode == "NONE"
                   message: "PostgreSQL Resource does not support downstream TLS"
-                - rule: self.type != "PostgreSQL" || !has(self.postgresql) || !has(self.upstream) || !self.postgresql.auths.exists(a, has(a.awsIam) || has(a.gcpIam)) || self.upstream.tlsMode in ["VERIFY_FULL", "VERIFY_CA"]
-                  message: "awsIam and gcpIam auth require upstream.tlsMode VERIFY_FULL or VERIFY_CA"
                 - rule: '!has(self.requestHeaderRewrites) || self.type == "WebApp"'
                   message: "requestHeaderRewrites can only be set for WebApp Resources"
                 - rule: '!has(self.protocols) || self.type == "Network"'
@@ -200,7 +198,7 @@ spec:
                       type: string
                       enum: ["VERIFY_FULL", "VERIFY_CA", "INSECURE", "NONE"]
                       default: "NONE"
-                      description: "TLS mode for the upstream (target) connection."
+                      description: "TLS mode for the upstream (target) connection. Ignored for a PostgreSQL Resource that uses awsIam or gcpIam auth: AWS IAM always uses VERIFY_FULL, and GCP IAM chooses it based on the server CA mode of the Cloud SQL instance."
                 requestHeaderRewrites:
                   type: array
                   description: "HTTP headers to rewrite on requests to the upstream of a WebApp Resource."
@@ -265,12 +263,20 @@ spec:
                                 description: "The ARN of an IAM role the Gateway assumes before it signs the auth token."
                           gcpIam:
                             type: object
-                            required: ["impersonateServiceAccount"]
+                            required: ["impersonateServiceAccount", "instanceId"]
                             properties:
                               impersonateServiceAccount:
                                 type: string
                                 pattern: '^.+\.gserviceaccount\.com$'
                                 description: "The email of the GCP service account the Gateway impersonates when logging in. The database user is derived from it."
+                              instanceId:
+                                type: string
+                                pattern: '^[a-z0-9-]{1,98}$'
+                                description: "The ID of the Cloud SQL instance, which is the name it was given when it was created. It is 1 to 98 lowercase letters, digits or hyphens."
+                              projectId:
+                                type: string
+                                pattern: '^[a-z][a-z0-9-]{4,28}[a-z0-9]$'
+                                description: "The ID of the Google Cloud project that contains the Cloud SQL instance. It is 6 to 30 lowercase letters, digits or hyphens, starts with a letter and does not end with a hyphen. When omitted, the Gateway uses the project it runs in."
             status:
               type: object
               x-kubernetes-preserve-unknown-fields: true

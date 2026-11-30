@@ -380,10 +380,28 @@ class TestPostgreSQLResourceModel:
                 {
                     "__typename": "PostgreSQLGCPIAMAuth",
                     "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+                    "instanceId": "orders-db",
+                    "projectId": None,
                 },
                 PostgreSQLAuth(
                     gcp_iam=PostgreSQLGCPIAMAuth(
-                        impersonate_service_account="viewer@proj.iam.gserviceaccount.com"
+                        impersonate_service_account="viewer@proj.iam.gserviceaccount.com",
+                        instance_id="orders-db",
+                    )
+                ),
+            ),
+            (
+                {
+                    "__typename": "PostgreSQLGCPIAMAuth",
+                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+                    "instanceId": "orders-db",
+                    "projectId": "my-project",
+                },
+                PostgreSQLAuth(
+                    gcp_iam=PostgreSQLGCPIAMAuth(
+                        impersonate_service_account="viewer@proj.iam.gserviceaccount.com",
+                        instance_id="orders-db",
+                        project_id="my-project",
                     )
                 ),
             ),
@@ -527,10 +545,28 @@ class TestPostgreSQLResourceModel:
                 {
                     "__typename": "PostgreSQLGCPIAMAuth",
                     "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+                    "instanceId": "orders-db",
+                    "projectId": None,
                 },
                 {
                     "gcpIam": {
-                        "impersonateServiceAccount": "Viewer@Proj.iam.gserviceaccount.com"
+                        "impersonateServiceAccount": "Viewer@Proj.iam.gserviceaccount.com",
+                        "instanceId": "orders-db",
+                    }
+                },
+            ),
+            (
+                {
+                    "__typename": "PostgreSQLGCPIAMAuth",
+                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+                    "instanceId": "orders-db",
+                    "projectId": "my-project",
+                },
+                {
+                    "gcpIam": {
+                        "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+                        "instanceId": "orders-db",
+                        "projectId": "my-project",
                     }
                 },
             ),
@@ -550,6 +586,105 @@ class TestPostgreSQLResourceModel:
             "app.api.client_resources.resolve_ref_to_twingate_id", return_value="gw-1"
         ):
             assert resource.get_spec_diff(crd, owner_namespace="default") == {}
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("impersonate_service_account", "editor@proj.iam.gserviceaccount.com"),
+            ("instance_id", "billing-db"),
+            ("project_id", "other-project"),
+            ("project_id", None),
+        ],
+    )
+    def test_get_spec_diff_for_gcp_iam_auth_drift(
+        self, postgre_sql_resource_factory, field, value
+    ):
+        remote_auth = {
+            "__typename": "PostgreSQLGCPIAMAuth",
+            "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+            "instanceId": "orders-db",
+            "projectId": "my-project",
+        }
+        resource = postgre_sql_resource_factory(
+            gateway=ResourceGateway(id="gw-1"), auths=[remote_auth]
+        )
+        crd_auth = PostgreSQLAuth(
+            gcp_iam=resource.auths[0].gcp_iam.model_copy(update={field: value})
+        )
+        crd = resource.to_spec(
+            gateway_ref={"name": "my-gateway"}, postgresql={"auths": [crd_auth]}
+        )
+
+        with patch(
+            "app.api.client_resources.resolve_ref_to_twingate_id", return_value="gw-1"
+        ):
+            assert resource.get_spec_diff(crd, owner_namespace="default") == {
+                "auths": Diff(
+                    remote=[auth.model_dump() for auth in resource.auths],
+                    local=[crd_auth.model_dump()],
+                ),
+            }
+
+    @pytest.mark.parametrize(
+        "auth",
+        [
+            {
+                "__typename": "PostgreSQLAWSIAMAuth",
+                "user": "viewer",
+                "region": "us-east-1",
+                "assumeRoleArn": None,
+            },
+            {
+                "__typename": "PostgreSQLGCPIAMAuth",
+                "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+                "instanceId": "orders-db",
+                "projectId": None,
+            },
+        ],
+    )
+    def test_get_spec_diff_ignores_upstream_tls_mode_for_iam_auths(
+        self, postgre_sql_resource_factory, auth
+    ):
+        resource = postgre_sql_resource_factory(
+            gateway=ResourceGateway(id="gw-1"),
+            upstream__tls_mode="VERIFY_FULL",
+            auths=[auth],
+        )
+        crd = resource.to_spec(
+            gateway_ref={"name": "my-gateway"},
+            upstream={"port": 5432, "tls_mode": "NONE"},
+        )
+
+        with patch(
+            "app.api.client_resources.resolve_ref_to_twingate_id", return_value="gw-1"
+        ):
+            assert resource.get_spec_diff(crd, owner_namespace="default") == {}
+
+    def test_get_spec_diff_for_upstream_port_drift_for_iam_auths(
+        self, postgre_sql_resource_factory
+    ):
+        resource = postgre_sql_resource_factory(
+            gateway=ResourceGateway(id="gw-1"),
+            auths=[
+                {
+                    "__typename": "PostgreSQLAWSIAMAuth",
+                    "user": "viewer",
+                    "region": "us-east-1",
+                    "assumeRoleArn": None,
+                }
+            ],
+        )
+        crd = resource.to_spec(
+            gateway_ref={"name": "my-gateway"},
+            upstream={"port": 5433, "tls_mode": "NONE"},
+        )
+
+        with patch(
+            "app.api.client_resources.resolve_ref_to_twingate_id", return_value="gw-1"
+        ):
+            assert resource.get_spec_diff(crd, owner_namespace="default") == {
+                "upstream": Diff(remote={"port": 5432}, local={"port": 5433}),
+            }
 
 
 class TestResourceFactory:

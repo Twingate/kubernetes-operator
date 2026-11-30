@@ -399,7 +399,9 @@ class PostgreSQLResource(BaseResource):
                     __typename
                     ... on PostgreSQLPasswordAuth { user credential }
                     ... on PostgreSQLAWSIAMAuth { user region assumeRoleArn }
-                    ... on PostgreSQLGCPIAMAuth { impersonateServiceAccount }
+                    ... on PostgreSQLGCPIAMAuth {
+                        impersonateServiceAccount instanceId projectId
+                    }
                 }
             }
             """
@@ -431,8 +433,14 @@ class PostgreSQLResource(BaseResource):
         if downstream != crd_downstream:
             diff["downstream"] = Diff(remote=downstream, local=crd_downstream)
 
-        upstream = self.upstream.model_dump()
-        crd_upstream = crd.upstream.model_dump() if crd.upstream else None
+        # The API ignores upstream TLS mode for IAM auth, so only the port is compared.
+        upstream_exclude = (
+            {"tls_mode"} if crd.postgresql and crd.postgresql.uses_iam_auth else None
+        )
+        upstream = self.upstream.model_dump(exclude=upstream_exclude)
+        crd_upstream = (
+            crd.upstream.model_dump(exclude=upstream_exclude) if crd.upstream else None
+        )
         if upstream != crd_upstream:
             diff["upstream"] = Diff(remote=upstream, local=crd_upstream)
 
@@ -501,7 +509,9 @@ QUERY_GET_RESOURCE = BaseResource.get_graphql_fragment() + _PROTOCOLS_FRAGMENT +
                     __typename
                     ... on PostgreSQLPasswordAuth { user credential }
                     ... on PostgreSQLAWSIAMAuth { user region assumeRoleArn }
-                    ... on PostgreSQLGCPIAMAuth { impersonateServiceAccount }
+                    ... on PostgreSQLGCPIAMAuth {
+                        impersonateServiceAccount instanceId projectId
+                    }
                 }
             }
         }

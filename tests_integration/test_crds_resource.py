@@ -829,7 +829,23 @@ def test_non_web_app_resource_cannot_have_request_header_rewrites(
                         "gcpIam": {
                             "impersonateServiceAccount": (
                                 "viewer@proj.iam.gserviceaccount.com"
-                            )
+                            ),
+                            "instanceId": "orders-db",
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "postgresql": {
+                "auths": [
+                    {
+                        "gcpIam": {
+                            "impersonateServiceAccount": (
+                                "viewer@proj.iam.gserviceaccount.com"
+                            ),
+                            "instanceId": "orders-db",
+                            "projectId": "my-project",
                         }
                     }
                 ]
@@ -859,7 +875,8 @@ def test_non_web_app_resource_cannot_have_request_header_rewrites(
                         "gcpIam": {
                             "impersonateServiceAccount": (
                                 "viewer@proj.iam.gserviceaccount.com"
-                            )
+                            ),
+                            "instanceId": "orders-db",
                         }
                     },
                 ],
@@ -1004,14 +1021,28 @@ def test_postgresql_resource_auth_must_have_exactly_one_auth_type(
             {"awsIam": {"user": "viewer", "region": "us-east-1", "assumeRoleArn": ""}},
             "awsIam.assumeRoleArn",
         ),
-        ({"gcpIam": {}}, "gcpIam.impersonateServiceAccount"),
+        ({"gcpIam": {"instanceId": "orders-db"}}, "gcpIam.impersonateServiceAccount"),
         (
-            {"gcpIam": {"impersonateServiceAccount": "viewer@example.com"}},
+            {
+                "gcpIam": {
+                    "impersonateServiceAccount": "viewer@example.com",
+                    "instanceId": "orders-db",
+                }
+            },
             "gcpIam.impersonateServiceAccount",
         ),
         (
-            {"gcpIam": {"impersonateServiceAccount": ".gserviceaccount.com"}},
+            {
+                "gcpIam": {
+                    "impersonateServiceAccount": ".gserviceaccount.com",
+                    "instanceId": "orders-db",
+                }
+            },
             "gcpIam.impersonateServiceAccount",
+        ),
+        (
+            {"gcpIam": {"impersonateServiceAccount": "a@b.iam.gserviceaccount.com"}},
+            "gcpIam.instanceId",
         ),
     ],
 )
@@ -1025,6 +1056,42 @@ def test_postgresql_resource_rejects_invalid_auth(unique_resource_name, auth, fi
 
     stderr = ex.value.stderr.decode()
     assert f"spec.postgresql.auths[0].{field}" in stderr
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("instanceId", ""),
+        ("instanceId", "Orders-db"),
+        ("instanceId", "orders_db"),
+        ("instanceId", "orders.db"),
+        ("instanceId", "a" * 99),
+        ("projectId", ""),
+        ("projectId", "proj"),
+        ("projectId", "My-project"),
+        ("projectId", "1project"),
+        ("projectId", "project-"),
+        ("projectId", "my_project"),
+        ("projectId", "a" * 31),
+    ],
+)
+def test_postgresql_resource_rejects_invalid_gcp_iam_ids(
+    unique_resource_name, field, value
+):
+    gcp_iam = {
+        "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+        "instanceId": "orders-db",
+    } | {field: value}
+
+    with pytest.raises(subprocess.CalledProcessError) as ex:
+        kubectl_create(
+            postgresql_resource_object(
+                unique_resource_name, postgresql={"auths": [{"gcpIam": gcp_iam}]}
+            )
+        )
+
+    stderr = ex.value.stderr.decode()
+    assert f"spec.postgresql.auths[0].gcpIam.{field} in body should match" in stderr
 
 
 @pytest.mark.parametrize(
@@ -1052,37 +1119,6 @@ def test_postgresql_resource_rejects_downstream_tls(unique_resource_name):
 
     stderr = ex.value.stderr.decode()
     assert "PostgreSQL Resource does not support downstream TLS" in stderr
-
-
-@pytest.mark.parametrize(
-    "auth",
-    [
-        {"awsIam": {"user": "viewer", "region": "us-east-1"}},
-        {
-            "gcpIam": {
-                "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com"
-            }
-        },
-    ],
-)
-@pytest.mark.parametrize("tls_mode", ["NONE", "INSECURE"])
-def test_postgresql_resource_iam_auth_requires_verified_upstream_tls(
-    unique_resource_name, auth, tls_mode
-):
-    with pytest.raises(subprocess.CalledProcessError) as ex:
-        kubectl_create(
-            postgresql_resource_object(
-                unique_resource_name,
-                upstream={"port": 5432, "tlsMode": tls_mode},
-                postgresql={"auths": [auth]},
-            )
-        )
-
-    stderr = ex.value.stderr.decode()
-    assert (
-        "awsIam and gcpIam auth require upstream.tlsMode VERIFY_FULL or VERIFY_CA"
-        in stderr
-    )
 
 
 def test_kubernetes_resource_cannot_have_browser_shortcut(unique_resource_name):

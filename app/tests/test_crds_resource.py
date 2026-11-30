@@ -8,6 +8,7 @@ from app.crds import (
     ProtocolPolicy,
     ProtocolRange,
     ResourceDownstream,
+    ResourcePostgres,
     ResourceProtocol,
     ResourceSpec,
     ResourceType,
@@ -670,7 +671,12 @@ def test_postgresql_auth_requires_exactly_one_known_auth_type(auth):
         ({"password": {"user": "viewer", "credential": "prod-viewer"}}, "password"),
         ({"awsIam": {"user": "viewer", "region": "us-east-1"}}, "aws_iam"),
         (
-            {"gcpIam": {"impersonateServiceAccount": "a@b.iam.gserviceaccount.com"}},
+            {
+                "gcpIam": {
+                    "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                    "instanceId": "orders-db",
+                }
+            },
             "gcp_iam",
         ),
     ],
@@ -686,7 +692,8 @@ def test_postgresql_gcp_iam_auth_normalizes_impersonate_service_account():
     auth = PostgreSQLAuth.model_validate(
         {
             "gcpIam": {
-                "impersonateServiceAccount": " Viewer@Proj.iam.gserviceaccount.com "
+                "impersonateServiceAccount": " Viewer@Proj.iam.gserviceaccount.com ",
+                "instanceId": "orders-db",
             }
         }
     )
@@ -697,25 +704,83 @@ def test_postgresql_gcp_iam_auth_normalizes_impersonate_service_account():
 
 
 @pytest.mark.parametrize(
-    "auth",
+    ("auths", "expected"),
     [
-        {"password": {"user": "viewer", "credential": "prod-viewer"}},
-        {"awsIam": {"user": "viewer", "region": "us-east-1"}},
-        {
-            "awsIam": {
-                "user": "viewer",
-                "region": "us-east-1",
-                "assumeRoleArn": "arn:aws:iam::123456789012:role/gateway-db",
-            }
-        },
-        {
-            "gcpIam": {
-                "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com"
-            }
-        },
+        ([{"password": {"user": "viewer", "credential": "prod-viewer"}}], False),
+        (
+            [
+                {"password": {"user": "viewer", "credential": "prod-viewer"}},
+                {"password": {"user": "editor", "credential": "prod-editor"}},
+            ],
+            False,
+        ),
+        ([{"awsIam": {"user": "viewer", "region": "us-east-1"}}], True),
+        (
+            [
+                {
+                    "gcpIam": {
+                        "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                        "instanceId": "orders-db",
+                    }
+                }
+            ],
+            True,
+        ),
+        (
+            [
+                {"password": {"user": "viewer", "credential": "prod-viewer"}},
+                {"awsIam": {"user": "viewer", "region": "us-east-1"}},
+            ],
+            True,
+        ),
     ],
 )
-def test_postgresql_resource_spec_to_graphql_arguments(postgresql_resource_spec, auth):
+def test_resource_postgres_uses_iam_auth(auths, expected):
+    assert ResourcePostgres(auths=auths).uses_iam_auth is expected
+
+
+@pytest.mark.parametrize(
+    ("auth", "upstream"),
+    [
+        (
+            {"password": {"user": "viewer", "credential": "prod-viewer"}},
+            {"port": 5433, "tlsMode": "VERIFY_FULL"},
+        ),
+        ({"awsIam": {"user": "viewer", "region": "us-east-1"}}, {"port": 5433}),
+        (
+            {
+                "awsIam": {
+                    "user": "viewer",
+                    "region": "us-east-1",
+                    "assumeRoleArn": "arn:aws:iam::123456789012:role/gateway-db",
+                }
+            },
+            {"port": 5433},
+        ),
+        (
+            {
+                "gcpIam": {
+                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+                    "instanceId": "orders-db",
+                }
+            },
+            {"port": 5433},
+        ),
+        (
+            {
+                "gcpIam": {
+                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+                    "instanceId": "orders-db",
+                    "projectId": "my-project",
+                }
+            },
+            {"port": 5433},
+        ),
+    ],
+)
+def test_postgresql_resource_spec_to_graphql_arguments(
+    postgresql_resource_spec, auth, upstream
+):
     resource_spec = ResourceSpec(
         **postgresql_resource_spec
         | {"postgresql": {"database": "orders", "auths": [auth]}}
@@ -739,7 +804,7 @@ def test_postgresql_resource_spec_to_graphql_arguments(postgresql_resource_spec,
         "tags": [{"key": "key", "value": "value"}],
         "gateway_id": "R2F0ZXdheTo5Nwo=",
         "downstream": {"port": 5432},
-        "upstream": {"port": 5433, "tlsMode": "VERIFY_FULL"},
+        "upstream": upstream,
         "database": "orders",
         "auths": [auth],
     }

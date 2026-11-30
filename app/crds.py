@@ -213,6 +213,8 @@ class PostgreSQLGCPIAMAuth(BaseModel):
     )
 
     impersonate_service_account: str
+    instance_id: str
+    project_id: str | None = None
 
     @field_validator("impersonate_service_account")
     @classmethod
@@ -246,6 +248,12 @@ class ResourcePostgres(BaseModel):
 
     database: str = Field(default="postgres", min_length=1)
     auths: list[PostgreSQLAuth] = Field(min_length=1)
+
+    @property
+    def uses_iam_auth(self) -> bool:
+        return any(
+            auth.aws_iam is not None or auth.gcp_iam is not None for auth in self.auths
+        )
 
 
 class ResourceType(StrEnum):
@@ -424,7 +432,10 @@ class ResourceSpec(BaseModel):
                         gateway_ref.name,
                     ),
                     "downstream": {"port": downstream.port},
-                    "upstream": upstream.model_dump(by_alias=True),
+                    "upstream": upstream.model_dump(
+                        by_alias=True,
+                        exclude={"tls_mode"} if postgresql.uses_iam_auth else None,
+                    ),
                     "database": postgresql.database,
                     "auths": [
                         auth.model_dump(by_alias=True, exclude_none=True)

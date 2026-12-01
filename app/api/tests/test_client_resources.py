@@ -686,6 +686,40 @@ class TestPostgreSQLResourceModel:
                 "upstream": Diff(remote={"port": 5432}, local={"port": 5433}),
             }
 
+    def test_get_spec_diff_for_upstream_tls_mode_drift_for_password_and_iam_auths(
+        self, postgre_sql_resource_factory
+    ):
+        resource = postgre_sql_resource_factory(
+            gateway=ResourceGateway(id="gw-1"),
+            auths=[
+                {
+                    "__typename": "PostgreSQLPasswordAuth",
+                    "user": "viewer",
+                    "credential": "prod-viewer",
+                },
+                {
+                    "__typename": "PostgreSQLAWSIAMAuth",
+                    "user": "viewer",
+                    "region": "us-east-1",
+                    "assumeRoleArn": None,
+                },
+            ],
+        )
+        crd = resource.to_spec(
+            gateway_ref={"name": "my-gateway"},
+            upstream={"port": 5432, "tls_mode": "NONE"},
+        )
+
+        with patch(
+            "app.api.client_resources.resolve_ref_to_twingate_id", return_value="gw-1"
+        ):
+            assert resource.get_spec_diff(crd, owner_namespace="default") == {
+                "upstream": Diff(
+                    remote={"port": 5432, "tls_mode": "VERIFY_FULL"},
+                    local={"port": 5432, "tls_mode": "NONE"},
+                ),
+            }
+
 
 class TestResourceFactory:
     def test_name_is_used_for_address(self, base_resource_factory):

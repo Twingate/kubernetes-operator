@@ -433,9 +433,12 @@ class PostgreSQLResource(BaseResource):
         if downstream != crd_downstream:
             diff["downstream"] = Diff(remote=downstream, local=crd_downstream)
 
-        # The API ignores upstream TLS mode for IAM auth, so only the port is compared.
+        # The API only uses upstream TLS mode for password auth, so without one only
+        # the port is compared.
         upstream_exclude = (
-            {"tls_mode"} if crd.postgresql and crd.postgresql.uses_iam_auth else None
+            {"tls_mode"}
+            if crd.postgresql and not crd.postgresql.has_password_auth
+            else None
         )
         upstream = self.upstream.model_dump(exclude=upstream_exclude)
         crd_upstream = (

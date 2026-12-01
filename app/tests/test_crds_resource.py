@@ -706,15 +706,15 @@ def test_postgresql_gcp_iam_auth_normalizes_impersonate_service_account():
 @pytest.mark.parametrize(
     ("auths", "expected"),
     [
-        ([{"password": {"user": "viewer", "credential": "prod-viewer"}}], False),
+        ([{"password": {"user": "viewer", "credential": "prod-viewer"}}], True),
         (
             [
                 {"password": {"user": "viewer", "credential": "prod-viewer"}},
                 {"password": {"user": "editor", "credential": "prod-editor"}},
             ],
-            False,
+            True,
         ),
-        ([{"awsIam": {"user": "viewer", "region": "us-east-1"}}], True),
+        ([{"awsIam": {"user": "viewer", "region": "us-east-1"}}], False),
         (
             [
                 {
@@ -724,7 +724,19 @@ def test_postgresql_gcp_iam_auth_normalizes_impersonate_service_account():
                     }
                 }
             ],
-            True,
+            False,
+        ),
+        (
+            [
+                {"awsIam": {"user": "viewer", "region": "us-east-1"}},
+                {
+                    "gcpIam": {
+                        "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                        "instanceId": "orders-db",
+                    }
+                },
+            ],
+            False,
         ),
         (
             [
@@ -735,8 +747,8 @@ def test_postgresql_gcp_iam_auth_normalizes_impersonate_service_account():
         ),
     ],
 )
-def test_resource_postgres_uses_iam_auth(auths, expected):
-    assert ResourcePostgres(auths=auths).uses_iam_auth is expected
+def test_resource_postgres_has_password_auth(auths, expected):
+    assert ResourcePostgres(auths=auths).has_password_auth is expected
 
 
 @pytest.mark.parametrize(
@@ -808,6 +820,29 @@ def test_postgresql_resource_spec_to_graphql_arguments(
         "database": "orders",
         "auths": [auth],
     }
+
+
+def test_postgresql_resource_spec_to_graphql_arguments_for_password_and_iam_auths(
+    postgresql_resource_spec,
+):
+    resource_spec = ResourceSpec(
+        **postgresql_resource_spec
+        | {
+            "postgresql": {
+                "auths": [
+                    {"password": {"user": "viewer", "credential": "prod-viewer"}},
+                    {"awsIam": {"user": "viewer", "region": "us-east-1"}},
+                ]
+            }
+        }
+    )
+
+    with patch("app.crds.resolve_ref_to_twingate_id", return_value="gw-1"):
+        graphql_arguments = resource_spec.to_graphql_arguments(
+            labels={}, owner_namespace="default"
+        )
+
+    assert graphql_arguments["upstream"] == {"port": 5433, "tlsMode": "VERIFY_FULL"}
 
 
 def test_postgresql_resource_spec_to_graphql_arguments_defaults_database(

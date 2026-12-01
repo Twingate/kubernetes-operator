@@ -250,10 +250,8 @@ class ResourcePostgres(BaseModel):
     auths: list[PostgreSQLAuth] = Field(min_length=1)
 
     @property
-    def uses_iam_auth(self) -> bool:
-        return any(
-            auth.aws_iam is not None or auth.gcp_iam is not None for auth in self.auths
-        )
+    def has_password_auth(self) -> bool:
+        return any(auth.password is not None for auth in self.auths)
 
 
 class ResourceType(StrEnum):
@@ -434,7 +432,7 @@ class ResourceSpec(BaseModel):
                     "downstream": {"port": downstream.port},
                     "upstream": upstream.model_dump(
                         by_alias=True,
-                        exclude={"tls_mode"} if postgresql.uses_iam_auth else None,
+                        exclude=None if postgresql.has_password_auth else {"tls_mode"},
                     ),
                     "database": postgresql.database,
                     "auths": [

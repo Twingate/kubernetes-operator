@@ -1044,6 +1044,25 @@ def test_postgresql_resource_auth_must_have_exactly_one_auth_type(
             {"gcpIam": {"impersonateServiceAccount": "a@b.iam.gserviceaccount.com"}},
             "gcpIam.instanceId",
         ),
+        (
+            {
+                "gcpIam": {
+                    "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                    "instanceId": "",
+                }
+            },
+            "gcpIam.instanceId",
+        ),
+        (
+            {
+                "gcpIam": {
+                    "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                    "instanceId": "orders-db",
+                    "projectId": "",
+                }
+            },
+            "gcpIam.projectId",
+        ),
     ],
 )
 def test_postgresql_resource_rejects_invalid_auth(unique_resource_name, auth, field):
@@ -1056,42 +1075,6 @@ def test_postgresql_resource_rejects_invalid_auth(unique_resource_name, auth, fi
 
     stderr = ex.value.stderr.decode()
     assert f"spec.postgresql.auths[0].{field}" in stderr
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("instanceId", ""),
-        ("instanceId", "Orders-db"),
-        ("instanceId", "orders_db"),
-        ("instanceId", "orders.db"),
-        ("instanceId", "a" * 99),
-        ("projectId", ""),
-        ("projectId", "proj"),
-        ("projectId", "My-project"),
-        ("projectId", "1project"),
-        ("projectId", "project-"),
-        ("projectId", "my_project"),
-        ("projectId", "a" * 31),
-    ],
-)
-def test_postgresql_resource_rejects_invalid_gcp_iam_ids(
-    unique_resource_name, field, value
-):
-    gcp_iam = {
-        "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
-        "instanceId": "orders-db",
-    } | {field: value}
-
-    with pytest.raises(subprocess.CalledProcessError) as ex:
-        kubectl_create(
-            postgresql_resource_object(
-                unique_resource_name, postgresql={"auths": [{"gcpIam": gcp_iam}]}
-            )
-        )
-
-    stderr = ex.value.stderr.decode()
-    assert f"spec.postgresql.auths[0].gcpIam.{field} in body should match" in stderr
 
 
 @pytest.mark.parametrize(

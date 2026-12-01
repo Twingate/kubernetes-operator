@@ -271,12 +271,12 @@ spec:
                                 description: "The email of the GCP service account the Gateway impersonates when logging in. The database user is derived from it."
                               instanceId:
                                 type: string
-                                pattern: '^[a-z0-9-]{1,98}$'
-                                description: "The ID of the Cloud SQL instance, which is the name it was given when it was created. It is 1 to 98 lowercase letters, digits or hyphens."
+                                minLength: 1
+                                description: "The ID of the Cloud SQL instance, which is the name it was given when it was created."
                               projectId:
                                 type: string
-                                pattern: '^[a-z][a-z0-9-]{4,28}[a-z0-9]$'
-                                description: "The ID of the Google Cloud project that contains the Cloud SQL instance. It is 6 to 30 lowercase letters, digits or hyphens, starts with a letter and does not end with a hyphen. When omitted, the Gateway uses the project it runs in."
+                                minLength: 1
+                                description: "The ID of the Google Cloud project that contains the Cloud SQL instance. When omitted, the Gateway uses the project it runs in."
             status:
               type: object
               x-kubernetes-preserve-unknown-fields: true

@@ -565,8 +565,8 @@ class TestPostgreSQLResourceModel:
                 {
                     "gcpIam": {
                         "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
-                        "instanceId": "orders-db",
-                        "projectId": "my-project",
+                        "instanceId": "Orders-DB",
+                        "projectId": "My-Project",
                     }
                 },
             ),

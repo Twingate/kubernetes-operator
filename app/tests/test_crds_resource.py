@@ -688,12 +688,13 @@ def test_postgresql_auth_is_chosen_by_the_key_present(auth, expected_field):
     assert parsed.model_dump(by_alias=True, exclude_none=True) == auth
 
 
-def test_postgresql_gcp_iam_auth_normalizes_impersonate_service_account():
+def test_postgresql_gcp_iam_auth_normalizes_fields():
     auth = PostgreSQLAuth.model_validate(
         {
             "gcpIam": {
                 "impersonateServiceAccount": " Viewer@Proj.iam.gserviceaccount.com ",
-                "instanceId": "orders-db",
+                "instanceId": " Orders-DB ",
+                "projectId": " My-Project ",
             }
         }
     )
@@ -701,6 +702,8 @@ def test_postgresql_gcp_iam_auth_normalizes_impersonate_service_account():
     assert auth.gcp_iam.impersonate_service_account == (
         "viewer@proj.iam.gserviceaccount.com"
     )
+    assert auth.gcp_iam.instance_id == "orders-db"
+    assert auth.gcp_iam.project_id == "my-project"
 
 
 @pytest.mark.parametrize(

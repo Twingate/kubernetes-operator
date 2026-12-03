@@ -827,25 +827,11 @@ def test_non_web_app_resource_cannot_have_request_header_rewrites(
                 "auths": [
                     {
                         "gcpIam": {
-                            "impersonateServiceAccount": (
-                                "viewer@proj.iam.gserviceaccount.com"
-                            ),
-                            "instanceId": "orders-db",
-                        }
-                    }
-                ]
-            }
-        },
-        {
-            "postgresql": {
-                "auths": [
-                    {
-                        "gcpIam": {
-                            "impersonateServiceAccount": (
-                                "viewer@proj.iam.gserviceaccount.com"
-                            ),
-                            "instanceId": "orders-db",
                             "projectId": "my-project",
+                            "instanceId": "orders-db",
+                            "impersonateServiceAccount": (
+                                "viewer@proj.iam.gserviceaccount.com"
+                            ),
                         }
                     }
                 ]
@@ -873,10 +859,11 @@ def test_non_web_app_resource_cannot_have_request_header_rewrites(
                     },
                     {
                         "gcpIam": {
+                            "projectId": "my-project",
+                            "instanceId": "orders-db",
                             "impersonateServiceAccount": (
                                 "viewer@proj.iam.gserviceaccount.com"
                             ),
-                            "instanceId": "orders-db",
                         }
                     },
                 ],
@@ -1021,47 +1008,67 @@ def test_postgresql_resource_auth_must_have_exactly_one_auth_type(
             {"awsIam": {"user": "viewer", "region": "us-east-1", "assumeRoleArn": ""}},
             "awsIam.assumeRoleArn",
         ),
-        ({"gcpIam": {"instanceId": "orders-db"}}, "gcpIam.impersonateServiceAccount"),
         (
             {
                 "gcpIam": {
-                    "impersonateServiceAccount": "viewer@example.com",
                     "instanceId": "orders-db",
-                }
-            },
-            "gcpIam.impersonateServiceAccount",
-        ),
-        (
-            {
-                "gcpIam": {
-                    "impersonateServiceAccount": ".gserviceaccount.com",
-                    "instanceId": "orders-db",
-                }
-            },
-            "gcpIam.impersonateServiceAccount",
-        ),
-        (
-            {"gcpIam": {"impersonateServiceAccount": "a@b.iam.gserviceaccount.com"}},
-            "gcpIam.instanceId",
-        ),
-        (
-            {
-                "gcpIam": {
                     "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
-                    "instanceId": "",
-                }
-            },
-            "gcpIam.instanceId",
-        ),
-        (
-            {
-                "gcpIam": {
-                    "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
-                    "instanceId": "orders-db",
-                    "projectId": "",
                 }
             },
             "gcpIam.projectId",
+        ),
+        (
+            {
+                "gcpIam": {
+                    "projectId": "",
+                    "instanceId": "orders-db",
+                    "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                }
+            },
+            "gcpIam.projectId",
+        ),
+        (
+            {
+                "gcpIam": {
+                    "projectId": "my-project",
+                    "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                }
+            },
+            "gcpIam.instanceId",
+        ),
+        (
+            {
+                "gcpIam": {
+                    "projectId": "my-project",
+                    "instanceId": "",
+                    "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                }
+            },
+            "gcpIam.instanceId",
+        ),
+        (
+            {"gcpIam": {"projectId": "my-project", "instanceId": "orders-db"}},
+            "gcpIam.impersonateServiceAccount",
+        ),
+        (
+            {
+                "gcpIam": {
+                    "projectId": "my-project",
+                    "instanceId": "orders-db",
+                    "impersonateServiceAccount": "viewer@example.com",
+                }
+            },
+            "gcpIam.impersonateServiceAccount",
+        ),
+        (
+            {
+                "gcpIam": {
+                    "projectId": "my-project",
+                    "instanceId": "orders-db",
+                    "impersonateServiceAccount": ".gserviceaccount.com",
+                }
+            },
+            "gcpIam.impersonateServiceAccount",
         ),
     ],
 )

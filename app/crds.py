@@ -212,14 +212,14 @@ class PostgreSQLGCPIAMAuth(BaseModel):
         frozen=True, populate_by_name=True, alias_generator=to_camel
     )
 
-    impersonate_service_account: str
+    project_id: str
     instance_id: str
-    project_id: str | None = None
+    impersonate_service_account: str
 
-    @field_validator("impersonate_service_account", "instance_id", "project_id")
+    @field_validator("project_id", "instance_id", "impersonate_service_account")
     @classmethod
-    def normalize_fields(cls, value: str | None) -> str | None:
-        return value.strip().lower() if value is not None else None
+    def normalize_fields(cls, value: str) -> str:
+        return value.strip().lower()
 
 
 class PostgreSQLAuth(BaseModel):

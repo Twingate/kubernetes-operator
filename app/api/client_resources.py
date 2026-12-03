@@ -400,7 +400,7 @@ class PostgreSQLResource(BaseResource):
                     ... on PostgreSQLPasswordAuth { user credential }
                     ... on PostgreSQLAWSIAMAuth { user region assumeRoleArn }
                     ... on PostgreSQLGCPIAMAuth {
-                        impersonateServiceAccount instanceId projectId
+                        projectId instanceId impersonateServiceAccount
                     }
                 }
             }
@@ -513,7 +513,7 @@ QUERY_GET_RESOURCE = BaseResource.get_graphql_fragment() + _PROTOCOLS_FRAGMENT +
                     ... on PostgreSQLPasswordAuth { user credential }
                     ... on PostgreSQLAWSIAMAuth { user region assumeRoleArn }
                     ... on PostgreSQLGCPIAMAuth {
-                        impersonateServiceAccount instanceId projectId
+                        projectId instanceId impersonateServiceAccount
                     }
                 }
             }

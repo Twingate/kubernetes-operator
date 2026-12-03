@@ -379,29 +379,15 @@ class TestPostgreSQLResourceModel:
             (
                 {
                     "__typename": "PostgreSQLGCPIAMAuth",
-                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
-                    "instanceId": "orders-db",
-                    "projectId": None,
-                },
-                PostgreSQLAuth(
-                    gcp_iam=PostgreSQLGCPIAMAuth(
-                        impersonate_service_account="viewer@proj.iam.gserviceaccount.com",
-                        instance_id="orders-db",
-                    )
-                ),
-            ),
-            (
-                {
-                    "__typename": "PostgreSQLGCPIAMAuth",
-                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
-                    "instanceId": "orders-db",
                     "projectId": "my-project",
+                    "instanceId": "orders-db",
+                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
                 },
                 PostgreSQLAuth(
                     gcp_iam=PostgreSQLGCPIAMAuth(
-                        impersonate_service_account="viewer@proj.iam.gserviceaccount.com",
-                        instance_id="orders-db",
                         project_id="my-project",
+                        instance_id="orders-db",
+                        impersonate_service_account="viewer@proj.iam.gserviceaccount.com",
                     )
                 ),
             ),
@@ -544,29 +530,15 @@ class TestPostgreSQLResourceModel:
             (
                 {
                     "__typename": "PostgreSQLGCPIAMAuth",
-                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
-                    "instanceId": "orders-db",
-                    "projectId": None,
-                },
-                {
-                    "gcpIam": {
-                        "impersonateServiceAccount": "Viewer@Proj.iam.gserviceaccount.com",
-                        "instanceId": "orders-db",
-                    }
-                },
-            ),
-            (
-                {
-                    "__typename": "PostgreSQLGCPIAMAuth",
-                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
-                    "instanceId": "orders-db",
                     "projectId": "my-project",
+                    "instanceId": "orders-db",
+                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
                 },
                 {
                     "gcpIam": {
-                        "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
-                        "instanceId": "Orders-DB",
                         "projectId": "My-Project",
+                        "instanceId": "Orders-DB",
+                        "impersonateServiceAccount": "Viewer@Proj.iam.gserviceaccount.com",
                     }
                 },
             ),
@@ -590,10 +562,9 @@ class TestPostgreSQLResourceModel:
     @pytest.mark.parametrize(
         ("field", "value"),
         [
-            ("impersonate_service_account", "editor@proj.iam.gserviceaccount.com"),
-            ("instance_id", "billing-db"),
             ("project_id", "other-project"),
-            ("project_id", None),
+            ("instance_id", "billing-db"),
+            ("impersonate_service_account", "editor@proj.iam.gserviceaccount.com"),
         ],
     )
     def test_get_spec_diff_for_gcp_iam_auth_drift(
@@ -601,9 +572,9 @@ class TestPostgreSQLResourceModel:
     ):
         remote_auth = {
             "__typename": "PostgreSQLGCPIAMAuth",
-            "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
-            "instanceId": "orders-db",
             "projectId": "my-project",
+            "instanceId": "orders-db",
+            "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
         }
         resource = postgre_sql_resource_factory(
             gateway=ResourceGateway(id="gw-1"), auths=[remote_auth]
@@ -636,9 +607,9 @@ class TestPostgreSQLResourceModel:
             },
             {
                 "__typename": "PostgreSQLGCPIAMAuth",
-                "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
+                "projectId": "my-project",
                 "instanceId": "orders-db",
-                "projectId": None,
+                "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
             },
         ],
     )

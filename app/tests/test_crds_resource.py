@@ -673,8 +673,9 @@ def test_postgresql_auth_requires_exactly_one_known_auth_type(auth):
         (
             {
                 "gcpIam": {
-                    "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                    "projectId": "my-project",
                     "instanceId": "orders-db",
+                    "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
                 }
             },
             "gcp_iam",
@@ -692,18 +693,18 @@ def test_postgresql_gcp_iam_auth_normalizes_fields():
     auth = PostgreSQLAuth.model_validate(
         {
             "gcpIam": {
-                "impersonateServiceAccount": " Viewer@Proj.iam.gserviceaccount.com ",
-                "instanceId": " Orders-DB ",
                 "projectId": " My-Project ",
+                "instanceId": " Orders-DB ",
+                "impersonateServiceAccount": " Viewer@Proj.iam.gserviceaccount.com ",
             }
         }
     )
 
+    assert auth.gcp_iam.project_id == "my-project"
+    assert auth.gcp_iam.instance_id == "orders-db"
     assert auth.gcp_iam.impersonate_service_account == (
         "viewer@proj.iam.gserviceaccount.com"
     )
-    assert auth.gcp_iam.instance_id == "orders-db"
-    assert auth.gcp_iam.project_id == "my-project"
 
 
 @pytest.mark.parametrize(
@@ -722,8 +723,9 @@ def test_postgresql_gcp_iam_auth_normalizes_fields():
             [
                 {
                     "gcpIam": {
-                        "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                        "projectId": "my-project",
                         "instanceId": "orders-db",
+                        "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
                     }
                 }
             ],
@@ -734,8 +736,9 @@ def test_postgresql_gcp_iam_auth_normalizes_fields():
                 {"awsIam": {"user": "viewer", "region": "us-east-1"}},
                 {
                     "gcpIam": {
-                        "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
+                        "projectId": "my-project",
                         "instanceId": "orders-db",
+                        "impersonateServiceAccount": "a@b.iam.gserviceaccount.com",
                     }
                 },
             ],
@@ -775,18 +778,9 @@ def test_resource_postgres_has_password_auth(auths, expected):
         (
             {
                 "gcpIam": {
-                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
-                    "instanceId": "orders-db",
-                }
-            },
-            {"port": 5433},
-        ),
-        (
-            {
-                "gcpIam": {
-                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
-                    "instanceId": "orders-db",
                     "projectId": "my-project",
+                    "instanceId": "orders-db",
+                    "impersonateServiceAccount": "viewer@proj.iam.gserviceaccount.com",
                 }
             },
             {"port": 5433},

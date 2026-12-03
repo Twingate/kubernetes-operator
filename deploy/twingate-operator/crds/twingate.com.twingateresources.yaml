@@ -263,20 +263,20 @@ spec:
                                 description: "The ARN of an IAM role the Gateway assumes before it signs the auth token."
                           gcpIam:
                             type: object
-                            required: ["impersonateServiceAccount", "instanceId"]
+                            required: ["projectId", "instanceId", "impersonateServiceAccount"]
                             properties:
-                              impersonateServiceAccount:
+                              projectId:
                                 type: string
-                                pattern: '^.+\.gserviceaccount\.com$'
-                                description: "The email of the GCP service account the Gateway impersonates when logging in. The database user is derived from it."
+                                minLength: 1
+                                description: "The ID of the Google Cloud project that contains the Cloud SQL instance."
                               instanceId:
                                 type: string
                                 minLength: 1
                                 description: "The ID of the Cloud SQL instance, which is the name it was given when it was created."
-                              projectId:
+                              impersonateServiceAccount:
                                 type: string
-                                minLength: 1
-                                description: "The ID of the Google Cloud project that contains the Cloud SQL instance. When omitted, the Gateway uses the project it runs in."
+                                pattern: '^.+\.gserviceaccount\.com$'
+                                description: "The email of the GCP service account the Gateway impersonates when logging in. The database user is derived from it."
             status:
               type: object
               x-kubernetes-preserve-unknown-fields: true

@@ -5,6 +5,8 @@ import kopf
 import kubernetes
 from urllib3.util import create_urllib3_context
 
+from app.utils import join_host_port
+
 
 class NonStrictX509RESTClientObject(kubernetes.client.rest.RESTClientObject):
     """A ``kubernetes`` REST client whose SSL context skips RFC 5280 strict checks."""

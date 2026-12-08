@@ -2,6 +2,7 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 import kopf
+import kubernetes
 import pytest
 import yaml
 from kopf._core.intents.causes import Reason
@@ -30,6 +31,7 @@ def example_ingress_body():
     kind: Ingress
     metadata:
       name: my-ingress
+      uid: my-ingress-uid
       labels:
         env: dev
       annotations:
@@ -67,6 +69,20 @@ def make_ingress_body(body: kopf.Body, *, annotations=None, status=None) -> kopf
         "status": dict(body.status) if status is None else status,
     }
     return kopf.Body(cast(kopf.RawBody, raw))
+
+
+def owner_ref(body: kopf.Body) -> dict:
+    return dict(kopf.build_owner_reference(body))
+
+
+SERVICE_OWNER_REF = {
+    "apiVersion": "v1",
+    "kind": "Service",
+    "name": "my-ingress",
+    "uid": "service-uid",
+    "controller": True,
+    "blockOwnerDeletion": True,
+}
 
 
 @pytest.fixture
@@ -210,7 +226,11 @@ class TestTwingateIngressCreate:
         k8s_customobjects_client_mock,
     ):
         k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = {
-            "metadata": {"name": "my-ingress-ingress-resource", "labels": {}},
+            "metadata": {
+                "name": "my-ingress-ingress-resource",
+                "labels": {},
+                "ownerReferences": [owner_ref(example_ingress_body)],
+            },
             "spec": {
                 "id": "1",
                 "name": "my-ingress-ingress-resource",
@@ -231,6 +251,7 @@ class TestTwingateIngressCreate:
                 "metadata": {
                     "name": "my-ingress-ingress-resource",
                     "labels": {"env": "dev"},
+                    "ownerReferences": [owner_ref(example_ingress_body)],
                 },
                 "spec": {
                     "id": "1",
@@ -250,7 +271,11 @@ class TestTwingateIngressCreate:
         k8s_customobjects_client_mock,
     ):
         k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = {
-            "metadata": {"name": "my-ingress-ingress-resource", "labels": {}},
+            "metadata": {
+                "name": "my-ingress-ingress-resource",
+                "labels": {},
+                "ownerReferences": [owner_ref(example_ingress_body)],
+            },
             "spec": {"name": "my-ingress-ingress-resource", "address": "old"},
         }
 
@@ -289,7 +314,11 @@ class TestTwingateIngressAnnotationRemoved:
         self, example_ingress_body, kopf_info_mock, k8s_customobjects_client_mock
     ):
         k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = {
-            "metadata": {"name": "my-ingress-ingress-resource"},
+            "metadata": {
+                "name": "my-ingress-ingress-resource",
+                "uid": "tr-uid",
+                "ownerReferences": [owner_ref(example_ingress_body)],
+            },
             "spec": {"id": "1", "name": "my-ingress-ingress-resource"},
         }
 
@@ -301,6 +330,9 @@ class TestTwingateIngressAnnotationRemoved:
             "default",
             "twingateresources",
             "my-ingress-ingress-resource",
+            body=kubernetes.client.V1DeleteOptions(
+                preconditions=kubernetes.client.V1Preconditions(uid="tr-uid")
+            ),
         )
 
     def test_does_not_delete_when_twingate_resource_does_not_exist(
@@ -309,5 +341,148 @@ class TestTwingateIngressAnnotationRemoved:
         k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = None
 
         self.call(example_ingress_body)
+
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
+
+
+class TestIngressOwnership:
+    def create(self, body):
+        twingate_ingress_create(
+            body, body.spec, "default", body.metadata, MagicMock(), Reason.UPDATE
+        )
+
+    def remove(self, body):
+        twingate_ingress_annotation_removed(
+            body, body.spec, "default", body.metadata, MagicMock()
+        )
+
+    def existing(self, refs):
+        metadata: dict = {"name": "my-ingress-ingress-resource", "labels": {}}
+        if refs is not None:
+            metadata["ownerReferences"] = refs
+        return {
+            "metadata": metadata,
+            "spec": {"id": "1", "name": "my-ingress-ingress-resource"},
+        }
+
+    @pytest.mark.parametrize(
+        "refs",
+        [
+            # Service "my-ingress" collides: it generates "my-ingress-resource",
+            # but a Service named "my-ingress-ingress" would generate this name.
+            pytest.param(
+                [{**SERVICE_OWNER_REF, "name": "my-ingress-ingress"}],
+                id="service-owned",
+            ),
+            pytest.param(None, id="unowned"),
+        ],
+    )
+    def test_create_refuses_resource_it_does_not_own(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+        refs,
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            self.existing(refs)
+        )
+
+        with pytest.raises(kopf.TemporaryError, match="is not owned by Ingress"):
+            self.create(example_ingress_body)
+
+        k8s_customobjects_client_mock.replace_namespaced_custom_object.assert_not_called()
+        k8s_customobjects_client_mock.create_namespaced_custom_object.assert_not_called()
+
+    def test_create_adopts_resource_from_previous_ingress(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+    ):
+        stale = {**owner_ref(example_ingress_body), "uid": "previous-uid"}
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            self.existing([stale])
+        )
+
+        self.create(example_ingress_body)
+
+        replaced = (
+            k8s_customobjects_client_mock.replace_namespaced_custom_object.call_args[0][
+                5
+            ]
+        )
+        assert replaced["metadata"]["ownerReferences"] == [
+            owner_ref(example_ingress_body)
+        ]
+        assert replaced["metadata"]["ownerReferences"][0]["apiVersion"] == (
+            "networking.k8s.io/v1"
+        )
+        assert replaced["spec"]["id"] == "1"
+
+    def test_create_waits_for_terminating_resource(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+    ):
+        existing = self.existing([owner_ref(example_ingress_body)])
+        existing["metadata"]["deletionTimestamp"] = "2026-12-07T00:00:00Z"
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            existing
+        )
+
+        with pytest.raises(kopf.TemporaryError, match="is being deleted"):
+            self.create(example_ingress_body)
+
+        k8s_customobjects_client_mock.replace_namespaced_custom_object.assert_not_called()
+
+    def test_create_passes_retry_through(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+    ):
+        existing = self.existing([owner_ref(example_ingress_body)])
+        existing["metadata"]["deletionTimestamp"] = "2026-12-07T00:00:00Z"
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            existing
+        )
+
+        with pytest.raises(kopf.TemporaryError) as exc_info:
+            twingate_ingress_create(
+                example_ingress_body,
+                example_ingress_body.spec,
+                "default",
+                example_ingress_body.metadata,
+                MagicMock(),
+                Reason.UPDATE,
+                retry=3,
+            )
+
+        assert exc_info.value.delay == 40
+
+    @pytest.mark.parametrize(
+        "refs",
+        [
+            pytest.param(
+                [{**SERVICE_OWNER_REF, "name": "my-ingress-ingress"}],
+                id="service-owned",
+            ),
+            pytest.param(None, id="unowned"),
+        ],
+    )
+    def test_annotation_removed_does_not_delete_resource_it_does_not_own(
+        self, example_ingress_body, kopf_info_mock, k8s_customobjects_client_mock, refs
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            self.existing(refs)
+        )
+
+        self.remove(example_ingress_body)
 
         k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()

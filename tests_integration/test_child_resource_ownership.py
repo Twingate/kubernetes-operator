@@ -1,0 +1,347 @@
+"""Integration tests for ownership of TwingateResources generated from Services/Ingresses.
+
+The operator only replaces or deletes a generated TwingateResource that its owner
+(Service or Ingress) owns, or one left over from a previous owner of the same kind and
+name. Anything else (a child of another object whose name collides, or a hand-made
+TwingateResource) is left untouched, and the owner's handler retries with an
+explanation. A child that is being deleted is waited out and then recreated.
+
+Cases:
+
+- ``test_service_and_ingress_children_do_not_collide``: Service ``<n>-ingress`` and
+  Ingress ``<n>`` both map to ``<n>-ingress-resource``. The Service creates it; the
+  Ingress refuses to touch it; removing the Ingress annotation doesn't delete it.
+- ``test_existing_resource_not_taken_over``: a hand-made TwingateResource with a
+  child's name is not modified by a Service/Ingress, nor deleted on annotation removal.
+- ``test_service_recreated_while_resource_terminating``: a test finalizer holds the old
+  child in Terminating; the recreated Service waits, then creates a new child it owns.
+- ``test_service_force_replaced_keeps_resource``: ``kubectl replace --force`` on the
+  Service; the child ends up owned by the new Service and stays.
+"""
+
+import contextlib
+import subprocess
+import time
+
+import orjson as json
+import pytest
+
+from tests_integration.utils import (
+    kubectl,
+    kubectl_create,
+    kubectl_delete_wait,
+    kubectl_get,
+    kubectl_patch,
+    kubectl_wait_object,
+    kubectl_wait_object_handler_success,
+    poll_until,
+)
+
+ENABLED_ANNOTATION = "resource.twingate.com"
+ADDRESS_ANNOTATION = "resource.twingate.com/address"
+HOLD_FINALIZER = "test.twingate.com/hold"
+
+# No IngressClass by this name exists, so no ingress controller touches the Ingress.
+NO_CONTROLLER_INGRESS_CLASS = "twingate-operator-integration-test"
+
+
+def service_manifest(name: str, *, annotations: dict[str, str] | None = None) -> str:
+    return json.dumps(
+        {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": name,
+                "annotations": {ENABLED_ANNOTATION: "true", **(annotations or {})},
+            },
+            "spec": {
+                "selector": {"app.kubernetes.io/name": name},
+                "ports": [{"name": "http", "protocol": "TCP", "port": 80}],
+            },
+        }
+    ).decode()
+
+
+def ingress_manifest(name: str) -> str:
+    return json.dumps(
+        {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "Ingress",
+            "metadata": {
+                "name": name,
+                "annotations": {
+                    ENABLED_ANNOTATION: "true",
+                    # Skips waiting for a load balancer, which nothing provides here.
+                    ADDRESS_ANNOTATION: f"{name}.example.com",
+                },
+            },
+            "spec": {
+                "ingressClassName": NO_CONTROLLER_INGRESS_CLASS,
+                "defaultBackend": {"service": {"name": name, "port": {"number": 80}}},
+            },
+        }
+    ).decode()
+
+
+def handmade_resource_manifest(name: str, address: str) -> str:
+    return json.dumps(
+        {
+            "apiVersion": "twingate.com/v1beta",
+            "kind": "TwingateResource",
+            "metadata": {"name": name},
+            "spec": {"name": name, "address": address},
+        }
+    ).decode()
+
+
+def owners(obj: dict) -> list[tuple[str, str, str]]:
+    return [
+        (ref["kind"], ref["name"], ref["uid"])
+        for ref in obj["metadata"].get("ownerReferences", [])
+    ]
+
+
+def wait_progress_message(kind: str, name: str, handler: str, text: str) -> dict:
+    """Wait until Kopf's progress annotation for ``handler`` mentions ``text``."""
+    annotation = f"twingate.com/{handler}"
+    return kubectl_wait_object(
+        kind,
+        name,
+        lambda o: text in o["metadata"].get("annotations", {}).get(annotation, ""),
+        description=f"{handler} progress mentioning {text!r}",
+    )
+
+
+def remove_annotation(kind: str, name: str) -> None:
+    kubectl_patch(
+        f"{kind}/{name}",
+        [{"op": "remove", "path": "/metadata/annotations/resource.twingate.com"}],
+        "json",
+    )
+
+
+def assert_unchanged_for(kind: str, name: str, expected: dict, seconds: float) -> None:
+    """Assert ``kind/name`` keeps ``expected``'s uid, spec and owners for a while."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        current = kubectl_get(kind, name)
+        assert current["metadata"]["uid"] == expected["metadata"]["uid"]
+        assert current["spec"] == expected["spec"]
+        assert owners(current) == owners(expected)
+        time.sleep(2)
+
+
+def test_service_and_ingress_children_do_not_collide(run_kopf, random_name_generator):
+    base = random_name_generator("test-own")
+    service_name = f"{base}-ingress"
+    ingress_name = base
+    # Both flows generate this name: "<svc>-resource" and "<ingress>-ingress-resource".
+    resource_name = f"{base}-ingress-resource"
+
+    with run_kopf(
+        enable_connector_reconciler=False, enable_group_reconciler=False
+    ) as runner:
+        try:
+            kubectl_create(service_manifest(service_name))
+            service = kubectl_get("service", service_name)
+            tgr = kubectl_wait_object_handler_success(
+                "twingateresource", resource_name, "twingate_resource_create"
+            )
+            assert owners(tgr) == [
+                ("Service", service_name, service["metadata"]["uid"])
+            ]
+
+            # The Ingress finds a child it doesn't own and leaves it alone.
+            kubectl_create(ingress_manifest(ingress_name))
+            wait_progress_message(
+                "ingress",
+                ingress_name,
+                "twingate_ingress_create",
+                "is not owned by Ingress",
+            )
+            assert_unchanged_for("twingateresource", resource_name, tgr, seconds=10)
+
+            # Removing the Ingress annotation must not delete the Service's child.
+            remove_annotation("ingress", ingress_name)
+            assert_unchanged_for("twingateresource", resource_name, tgr, seconds=10)
+
+            # The Service still manages it.
+            remove_annotation("service", service_name)
+            kubectl_delete_wait(
+                "twingateresource", resource_name, perform_deletion=False
+            )
+        finally:
+            kubectl(f"delete ingress {ingress_name} --ignore-not-found")
+            kubectl(f"delete service {service_name} --ignore-not-found")
+
+    assert runner.exception is None
+    assert runner.exit_code == 0
+
+
+@pytest.mark.parametrize("owner_kind", ["service", "ingress"])
+def test_existing_resource_not_taken_over(run_kopf, random_name_generator, owner_kind):
+    owner_name = random_name_generator("test-own")
+    if owner_kind == "service":
+        resource_name = f"{owner_name}-resource"
+        owner_manifest = service_manifest(owner_name)
+        handler = "twingate_service_create"
+        expected_kind = "Service"
+    else:
+        resource_name = f"{owner_name}-ingress-resource"
+        owner_manifest = ingress_manifest(owner_name)
+        handler = "twingate_ingress_create"
+        expected_kind = "Ingress"
+
+    with run_kopf(
+        enable_connector_reconciler=False, enable_group_reconciler=False
+    ) as runner:
+        try:
+            kubectl_create(
+                handmade_resource_manifest(resource_name, "handmade.example.com")
+            )
+            tgr = kubectl_wait_object_handler_success(
+                "twingateresource", resource_name, "twingate_resource_create"
+            )
+
+            kubectl_create(owner_manifest)
+            wait_progress_message(
+                owner_kind,
+                owner_name,
+                handler,
+                f"is not owned by {expected_kind}",
+            )
+            assert_unchanged_for("twingateresource", resource_name, tgr, seconds=10)
+
+            remove_annotation(owner_kind, owner_name)
+            assert_unchanged_for("twingateresource", resource_name, tgr, seconds=10)
+        finally:
+            kubectl(f"delete {owner_kind} {owner_name} --ignore-not-found")
+
+    assert runner.exception is None
+    assert runner.exit_code == 0
+
+
+def test_service_recreated_while_resource_terminating(run_kopf, random_name_generator):
+    service_name = random_name_generator("test-own")
+    resource_name = f"{service_name}-resource"
+
+    with run_kopf(
+        enable_connector_reconciler=False, enable_group_reconciler=False
+    ) as runner:
+        try:
+            kubectl_create(service_manifest(service_name))
+            old_tgr = kubectl_wait_object_handler_success(
+                "twingateresource", resource_name, "twingate_resource_create"
+            )
+            old_id = old_tgr["spec"]["id"]
+
+            # Hold the child in Terminating after the operator's own finalizer is done.
+            kubectl_patch(
+                f"twingateresource/{resource_name}",
+                [
+                    {
+                        "op": "add",
+                        "path": "/metadata/finalizers/-",
+                        "value": HOLD_FINALIZER,
+                    }
+                ],
+                "json",
+            )
+            kubectl(f"delete service {service_name} --wait=false")
+            kubectl_wait_object(
+                "twingateresource",
+                resource_name,
+                lambda o: (
+                    bool(o["metadata"].get("deletionTimestamp"))
+                    and o["metadata"].get("finalizers") == [HOLD_FINALIZER]
+                ),
+                description="the child to be terminating, held only by the test",
+            )
+            kubectl_delete_wait("service", service_name, perform_deletion=False)
+
+            # The recreated Service waits for the dying child instead of updating it.
+            kubectl_create(service_manifest(service_name))
+            new_service = kubectl_get("service", service_name)
+            wait_progress_message(
+                "service", service_name, "twingate_service_create", "is being deleted"
+            )
+
+            kubectl_patch(
+                f"twingateresource/{resource_name}",
+                {"metadata": {"finalizers": None}},
+            )
+
+            def _recreated() -> dict | None:
+                try:
+                    tgr = kubectl_get("twingateresource", resource_name)
+                except subprocess.CalledProcessError:
+                    return None
+                if tgr["metadata"].get("deletionTimestamp"):
+                    return None
+                if not tgr.get("spec", {}).get("id"):
+                    return None
+                return tgr
+
+            new_tgr = poll_until(
+                _recreated, timeout=180, description="a fresh child TwingateResource"
+            )
+            assert owners(new_tgr) == [
+                ("Service", service_name, new_service["metadata"]["uid"])
+            ]
+            assert new_tgr["spec"]["id"] != old_id
+        finally:
+            # Never leave the test finalizer behind, or the object never goes away.
+            with contextlib.suppress(subprocess.CalledProcessError):  # already gone
+                kubectl_patch(
+                    f"twingateresource/{resource_name}",
+                    {"metadata": {"finalizers": None}},
+                )
+            kubectl(f"delete service {service_name} --ignore-not-found")
+
+    assert runner.exception is None
+    assert runner.exit_code == 0
+
+
+def test_service_force_replaced_keeps_resource(run_kopf, random_name_generator):
+    service_name = random_name_generator("test-own")
+    resource_name = f"{service_name}-resource"
+
+    with run_kopf(
+        enable_connector_reconciler=False, enable_group_reconciler=False
+    ) as runner:
+        try:
+            kubectl_create(service_manifest(service_name))
+            old_service = kubectl_get("service", service_name)
+            kubectl_wait_object_handler_success(
+                "twingateresource", resource_name, "twingate_resource_create"
+            )
+
+            kubectl("replace --force -f -", input=service_manifest(service_name))
+            new_uid = kubectl_get("service", service_name)["metadata"]["uid"]
+            assert new_uid != old_service["metadata"]["uid"]
+
+            # Either the operator takes the child over before GC deletes it, or GC
+            # wins and the operator creates a new one. Both end up owned by the new
+            # Service; GC must not remove it afterwards.
+            def _owned_by_new_service() -> dict | None:
+                try:
+                    tgr = kubectl_get("twingateresource", resource_name)
+                except subprocess.CalledProcessError:
+                    return None
+                if tgr["metadata"].get("deletionTimestamp"):
+                    return None
+                if owners(tgr) != [("Service", service_name, new_uid)]:
+                    return None
+                return tgr
+
+            tgr = poll_until(
+                _owned_by_new_service,
+                timeout=180,
+                description="the child to be owned by the new Service",
+            )
+            assert_unchanged_for("twingateresource", resource_name, tgr, seconds=15)
+        finally:
+            kubectl(f"delete service {service_name} --ignore-not-found")
+
+    assert runner.exception is None
+    assert runner.exit_code == 0

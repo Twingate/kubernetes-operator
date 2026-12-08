@@ -28,6 +28,179 @@ def k8s_get_twingate_resource(
         raise
 
 
+def k8s_delete_twingate_resource(
+    kapi: kubernetes.client.CustomObjectsApi, namespace: str, existing: dict
+) -> None:
+    """Delete exactly the TwingateResource we read, not one recreated since."""
+    metadata = existing["metadata"]
+    body = None
+    if uid := metadata.get("uid"):
+        body = kubernetes.client.V1DeleteOptions(
+            preconditions=kubernetes.client.V1Preconditions(uid=uid)
+        )
+    kapi.delete_namespaced_custom_object(
+        "twingate.com",
+        "v1beta",
+        namespace,
+        "twingateresources",
+        metadata["name"],
+        body=body,
+    )
+
+
+class ChildOwnership(StrEnum):
+    # An ownerReference has the owner's uid.
+    OWNED = "owned"
+    # An ownerReference has the owner's kind, API group and name but another uid: the
+    # owner was deleted and recreated, and the child hasn't been garbage-collected yet.
+    STALE = "stale"
+    # Owned by some other object (e.g. a Service and an Ingress whose generated
+    # names collide).
+    FOREIGN = "foreign"
+    # No ownerReferences: created by hand, or released by `_release_service_ownership`.
+    UNOWNED = "unowned"
+
+
+OWNERSHIP_CONFLICT_RETRY_DELAY = 300
+
+
+def api_group(api_version: str | None) -> str:
+    """Return the API group of an apiVersion: "networking.k8s.io/v1" → "networking.k8s.io"."""
+    if not api_version or "/" not in api_version:
+        return ""
+    return api_version.split("/", 1)[0]
+
+
+def _is_same_owner_identity(ref: dict, owner_body: Body) -> bool:
+    return (
+        ref.get("kind") == owner_body.get("kind")
+        and api_group(ref.get("apiVersion")) == api_group(owner_body.get("apiVersion"))
+        and ref.get("name") == owner_body.meta.name
+    )
+
+
+def classify_child_ownership(child: dict, owner_body: Body) -> ChildOwnership:
+    refs = child.get("metadata", {}).get("ownerReferences") or []
+    if not refs:
+        return ChildOwnership.UNOWNED
+
+    owner_uid = owner_body.meta.uid
+    if owner_uid and any(ref.get("uid") == owner_uid for ref in refs):
+        return ChildOwnership.OWNED
+    if any(_is_same_owner_identity(ref, owner_body) for ref in refs):
+        return ChildOwnership.STALE
+    return ChildOwnership.FOREIGN
+
+
+def describe_owners(child: dict) -> str:
+    refs = child.get("metadata", {}).get("ownerReferences") or []
+    if not refs:
+        return "no owner"
+    return ", ".join(f"{ref.get('kind')} {ref.get('name')!r}" for ref in refs)
+
+
+def ensure_child_ownership(child: dict, owner_body: Body) -> ChildOwnership:
+    """Return OWNED or STALE; refuse to touch a TwingateResource we don't own.
+
+    Raises ``kopf.TemporaryError`` (not permanent) because the conflict usually clears
+    without the owner changing: the other owner is deleted, its annotation removed, or
+    the TwingateResource deleted by hand.
+    """
+    ownership = classify_child_ownership(child, owner_body)
+    if ownership in (ChildOwnership.OWNED, ChildOwnership.STALE):
+        return ownership
+
+    name = child["metadata"]["name"]
+    owner_desc = f"{owner_body.get('kind')} {owner_body.meta.name!r}"
+    if ownership == ChildOwnership.UNOWNED:
+        hint = (
+            f"delete it, or add an ownerReference to {owner_desc} "
+            f"(uid {owner_body.meta.uid}) to let the operator manage it."
+        )
+    else:
+        hint = "rename one of them, or delete the TwingateResource."
+    raise kopf.TemporaryError(
+        f"TwingateResource {name!r} already exists and is not owned by {owner_desc} "
+        f"(it has {describe_owners(child)}); leaving it unchanged. To resolve, {hint}",
+        delay=OWNERSHIP_CONFLICT_RETRY_DELAY,
+    )
+
+
+def raise_if_terminating(child: dict, *, retry: int) -> None:
+    """Wait for a TwingateResource that is being deleted to go away.
+
+    A terminating object can't be revived, and its finalizer is deprovisioning the
+    Twingate Resource, so the retry creates a fresh one once it's gone.
+    """
+    metadata = child.get("metadata", {})
+    if not metadata.get("deletionTimestamp"):
+        return
+
+    raise kopf.TemporaryError(
+        f"TwingateResource {metadata.get('name')!r} is being deleted (finalizers: "
+        f"{metadata.get('finalizers') or []}); will recreate it once it is gone.",
+        delay=min(10 * (retry + 1), 60),
+    )
+
+
+def may_delete_child(
+    child: dict, owner_body: Body, logger, *, event_reason: str
+) -> bool:
+    """Whether ``owner_body`` may delete ``child`` when its annotation is removed.
+
+    Skips (with an event) a child that is already being deleted, or one that belongs
+    to another object or to no one.
+    """
+    name = child["metadata"]["name"]
+    if child["metadata"].get("deletionTimestamp"):
+        kopf.info(
+            owner_body,
+            reason=event_reason,
+            message=f"TwingateResource {name} is already being deleted",
+        )
+        return False
+
+    ownership = classify_child_ownership(child, owner_body)
+    if ownership in (ChildOwnership.OWNED, ChildOwnership.STALE):
+        return True
+
+    logger.warning(
+        "Not deleting TwingateResource %s: owned by %s, not this %s",
+        name,
+        describe_owners(child),
+        owner_body.get("kind"),
+    )
+    kopf.info(
+        owner_body,
+        reason=event_reason,
+        message=f"Not deleting TwingateResource {name}: owned by "
+        f"{describe_owners(child)}, not this {owner_body.get('kind')}",
+    )
+    return False
+
+
+def merge_owner_references(refs: list[dict], owner_body: Body) -> list[dict]:
+    """Point the owner's reference at its current uid, keeping all other references.
+
+    Every reference with the owner's kind, API group and name (any uid) is replaced by
+    one fresh reference in the first matching position. Swapping rather than appending
+    matters: the API server rejects two references with ``controller: true``.
+    """
+    owner_ref = dict(kopf.build_owner_reference(owner_body))
+    result: list[dict] = []
+    inserted = False
+    for ref in refs:
+        if _is_same_owner_identity(ref, owner_body):
+            if not inserted:
+                result.append(owner_ref)
+                inserted = True
+        else:
+            result.append(ref)
+    if not inserted:
+        result.append(owner_ref)
+    return result
+
+
 ALLOWED_EXTRA_ANNOTATIONS: list[tuple[str, Callable]] = [
     ("name", str),
     ("alias", str),
@@ -214,7 +387,7 @@ def parse_tls_mode_annotation[T: StrEnum](
 @kopf.on.resume("service", annotations={"resource.twingate.com": "true"})
 @kopf.on.create("service", annotations={"resource.twingate.com": "true"})
 @kopf.on.update("service", annotations={"resource.twingate.com": "true"})
-def twingate_service_create(body, spec, namespace, meta, logger, reason, **_):
+def twingate_service_create(body, spec, namespace, meta, logger, reason, retry=0, **_):
     logger.info("twingate_service_create: %s", body)
 
     resource_subobject = service_to_twingate_resource(body, namespace)
@@ -226,11 +399,6 @@ def twingate_service_create(body, spec, namespace, meta, logger, reason, **_):
     existing_resource_object = k8s_get_twingate_resource(
         namespace, resource_object_name, kapi
     )
-    if existing_resource_object:
-        delete_if_resource_type_changes(
-            kapi, namespace, existing_resource_object, resource_subobject, body, logger
-        )
-
     create_or_replace_twingate_resource(
         kapi,
         namespace,
@@ -239,6 +407,7 @@ def twingate_service_create(body, spec, namespace, meta, logger, reason, **_):
         owner_body=body,
         logger=logger,
         event_reason=f"twingate_service_create ({reason.value})",
+        retry=retry,
     )
 
 
@@ -251,24 +420,71 @@ def create_or_replace_twingate_resource(
     owner_body: Body,
     logger,
     event_reason: str,
+    retry: int = 0,
 ) -> None:
     """Create a generated child TwingateResource, or replace the existing one.
 
-    Replacing keeps the existing ``spec.id`` so the child stays bound to the
+    Only a child owned by ``owner_body`` is replaced, or one left over from a previous
+    owner of the same kind and name (deleted and recreated), which is taken over in
+    place. Replacing keeps the existing ``spec.id`` so the child stays bound to the
     Twingate Resource it already provisioned.
     """
     resource_object_name = resource_subobject["metadata"]["name"]
 
-    if existing_resource_object:
-        logger.info("TwingateResource already exists: %s", existing_resource_object)
-        existing_id = existing_resource_object["spec"].get("id")
-        existing_resource_object["spec"] = {
-            **({"id": existing_id} if existing_id else {}),
-            **resource_subobject["spec"],
-        }
-        existing_resource_object["metadata"]["labels"] = resource_subobject["metadata"][
-            "labels"
-        ]
+    if not existing_resource_object:
+        try:
+            api_response = kapi.create_namespaced_custom_object(
+                "twingate.com",
+                "v1beta",
+                namespace,
+                "twingateresources",
+                resource_subobject,
+            )
+        except kubernetes.client.exceptions.ApiException as ex:
+            if ex.status == 409:
+                raise kopf.TemporaryError(
+                    f"TwingateResource {resource_object_name} was created "
+                    "concurrently; retrying.",
+                    delay=1,
+                ) from ex
+            raise
+        logger.info("create_namespaced_custom_object response: %s", api_response)
+        kopf.info(
+            owner_body,
+            reason=event_reason,
+            message=f"Created TwingateResource {resource_object_name}",
+        )
+        return
+
+    # Order matters: a terminating child is waited out whoever owns it, and the
+    # ownership check runs before anything that writes or deletes.
+    raise_if_terminating(existing_resource_object, retry=retry)
+    ownership = ensure_child_ownership(existing_resource_object, owner_body)
+    delete_if_resource_type_changes(
+        kapi,
+        namespace,
+        existing_resource_object,
+        resource_subobject,
+        owner_body,
+        logger,
+        event_reason=event_reason,
+    )
+
+    logger.info("TwingateResource already exists: %s", existing_resource_object)
+    existing_id = existing_resource_object["spec"].get("id")
+    existing_resource_object["spec"] = {
+        **({"id": existing_id} if existing_id else {}),
+        **resource_subobject["spec"],
+    }
+    metadata = existing_resource_object["metadata"]
+    metadata["labels"] = resource_subobject["metadata"]["labels"]
+    previous_owners = describe_owners(existing_resource_object)
+    metadata["ownerReferences"] = merge_owner_references(
+        metadata.get("ownerReferences") or [], owner_body
+    )
+    try:
+        # Carries the resourceVersion we read, so a concurrent delete or GC makes
+        # this fail (409/404) instead of updating a dying object.
         kapi.replace_namespaced_custom_object(
             "twingate.com",
             "v1beta",
@@ -277,21 +493,28 @@ def create_or_replace_twingate_resource(
             resource_object_name,
             existing_resource_object,
         )
-        kopf.info(
-            owner_body,
-            reason=event_reason,
-            message=f"Updated TwingateResource {resource_object_name}",
+    except kubernetes.client.exceptions.ApiException as ex:
+        if ex.status in (404, 409):
+            raise kopf.TemporaryError(
+                f"TwingateResource {resource_object_name} changed while updating it; "
+                "retrying.",
+                delay=1,
+            ) from ex
+        raise
+
+    if ownership == ChildOwnership.STALE:
+        logger.info(
+            "Adopted TwingateResource %s from previous owner (%s)",
+            resource_object_name,
+            previous_owners,
+        )
+        message = (
+            f"Adopted TwingateResource {resource_object_name} from previous "
+            f"{previous_owners}"
         )
     else:
-        api_response = kapi.create_namespaced_custom_object(
-            "twingate.com", "v1beta", namespace, "twingateresources", resource_subobject
-        )
-        logger.info("create_namespaced_custom_object response: %s", api_response)
-        kopf.info(
-            owner_body,
-            reason=event_reason,
-            message=f"Created TwingateResource {resource_object_name}",
-        )
+        message = f"Updated TwingateResource {resource_object_name}"
+    kopf.info(owner_body, reason=event_reason, message=message)
 
 
 def delete_if_resource_type_changes(
@@ -299,13 +522,16 @@ def delete_if_resource_type_changes(
     namespace: str,
     existing_resource_object: dict,
     new_resource_object: dict,
-    service_body: Body,
+    owner_body: Body,
     logger,
+    *,
+    event_reason: str = "twingate_service_create",
 ) -> None:
-    """Delete a generated TwingateResource whose type no longer matches the Service.
+    """Delete a generated TwingateResource whose type no longer matches its owner's.
 
     ``spec.type`` is immutable, so the type change is applied by deleting the Resource
     and raising ``kopf.TemporaryError`` so a later retry registers the replacement.
+    Callers must check ownership first.
     """
     resource_object_name = existing_resource_object["metadata"]["name"]
     existing_type = existing_resource_object["spec"].get("type", ResourceType.NETWORK)
@@ -318,12 +544,10 @@ def delete_if_resource_type_changes(
         resource_object_name,
         new_type,
     )
-    kapi.delete_namespaced_custom_object(
-        "twingate.com", "v1beta", namespace, "twingateresources", resource_object_name
-    )
+    k8s_delete_twingate_resource(kapi, namespace, existing_resource_object)
     kopf.warn(
-        service_body,
-        reason="twingate_service_create",
+        owner_body,
+        reason=event_reason,
         message=f"Recreating TwingateResource {resource_object_name} as {new_type}: "
         "the Twingate Resource is deprovisioned and recreated with a new ID, and group "
         "access is re-granted on the next TwingateResourceAccess reconcile",
@@ -348,6 +572,14 @@ def twingate_service_annotation_removed(body, spec, namespace, meta, logger, **_
     if existing_resource_object := k8s_get_twingate_resource(
         namespace, resource_object_name, kapi
     ):
+        if not may_delete_child(
+            existing_resource_object,
+            body,
+            logger,
+            event_reason="twingate_service_annotation_removed",
+        ):
+            return
+
         # In v2 the Gateway chart drops these annotations and declares the
         # TwingateResource itself, so deleting here would deprovision the backend
         # Resource mid-upgrade. Leave it for the v2 chart to adopt. Deleting the Service
@@ -367,13 +599,7 @@ def twingate_service_annotation_removed(body, spec, namespace, meta, logger, **_
             return
 
         logger.info("Deleting TwingateResource: %s", existing_resource_object)
-        kapi.delete_namespaced_custom_object(
-            "twingate.com",
-            "v1beta",
-            namespace,
-            "twingateresources",
-            resource_object_name,
-        )
+        k8s_delete_twingate_resource(kapi, namespace, existing_resource_object)
         kopf.info(
             body,
             reason="twingate_service_annotation_removed",

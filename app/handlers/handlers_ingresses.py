@@ -6,7 +6,9 @@ from app.crds import ResourceType
 from app.handlers.handlers_services import (
     ALLOWED_EXTRA_ANNOTATIONS,
     create_or_replace_twingate_resource,
+    k8s_delete_twingate_resource,
     k8s_get_twingate_resource,
+    may_delete_child,
 )
 
 INGRESS_RESOURCE = ("networking.k8s.io", "v1", "ingresses")
@@ -19,7 +21,9 @@ INGRESS_TCP_PORTS = (80, 443)
 
 def ingress_twingate_resource_name(ingress_name: str) -> str:
     # A Service and an Ingress often share a name, and the Service flow already
-    # uses "<name>-resource", so the Ingress flow needs its own suffix.
+    # uses "<name>-resource", so the Ingress flow uses its own suffix. That doesn't
+    # rule out collisions (Service "web-ingress" vs Ingress "web"); the ownership
+    # check in create_or_replace_twingate_resource keeps them from clobbering.
     return f"{ingress_name}-ingress-resource"
 
 
@@ -100,7 +104,7 @@ def ingress_to_twingate_resource(ingress_body: Body, namespace: str) -> dict:
     field="status.loadBalancer",
     annotations={ENABLED_ANNOTATION: "true"},
 )
-def twingate_ingress_create(body, spec, namespace, meta, logger, reason, **_):
+def twingate_ingress_create(body, spec, namespace, meta, logger, reason, retry=0, **_):
     logger.info("twingate_ingress_create: %s", body)
 
     resource_subobject = ingress_to_twingate_resource(body, namespace)
@@ -118,6 +122,7 @@ def twingate_ingress_create(body, spec, namespace, meta, logger, reason, **_):
         owner_body=body,
         logger=logger,
         event_reason=f"twingate_ingress_create ({reason.value})",
+        retry=retry,
     )
 
 
@@ -133,7 +138,8 @@ def twingate_ingress_annotation_removed(body, spec, namespace, meta, logger, **_
     resource_object_name = ingress_twingate_resource_name(body.meta.name)
 
     kapi = kubernetes.client.CustomObjectsApi()
-    if not k8s_get_twingate_resource(namespace, resource_object_name, kapi):
+    existing = k8s_get_twingate_resource(namespace, resource_object_name, kapi)
+    if not existing:
         kopf.info(
             body,
             reason="twingate_ingress_annotation_removed",
@@ -141,10 +147,13 @@ def twingate_ingress_annotation_removed(body, spec, namespace, meta, logger, **_
         )
         return
 
+    if not may_delete_child(
+        existing, body, logger, event_reason="twingate_ingress_annotation_removed"
+    ):
+        return
+
     logger.info("Deleting TwingateResource: %s", resource_object_name)
-    kapi.delete_namespaced_custom_object(
-        "twingate.com", "v1beta", namespace, "twingateresources", resource_object_name
-    )
+    k8s_delete_twingate_resource(kapi, namespace, existing)
     kopf.info(
         body,
         reason="twingate_ingress_annotation_removed",

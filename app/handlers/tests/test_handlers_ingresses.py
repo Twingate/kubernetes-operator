@@ -1,10 +1,14 @@
-from typing import cast
+import logging
+from typing import Any, ClassVar, cast
 from unittest.mock import MagicMock, patch
 
 import kopf
 import kubernetes
 import pytest
 import yaml
+from kopf._cogs.configs import diffbase
+from kopf._cogs.structs import diffs, patches, references
+from kopf._core.intents import causes, registries
 from kopf._core.intents.causes import Reason
 
 from app.handlers.handlers_ingresses import (
@@ -486,3 +490,88 @@ class TestIngressOwnership:
         self.remove(example_ingress_body)
 
         k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
+
+
+REMOVED_HANDLER_ID = (
+    "twingate_ingress_annotation_removed/metadata.annotations.resource.twingate.com"
+)
+
+
+class TestIngressHandlerRouting:
+    """Which handlers Kopf selects for Ingress changes, using the real registry."""
+
+    RESOURCE = references.Resource(
+        group="networking.k8s.io",
+        version="v1",
+        plural="ingresses",
+        namespaced=True,
+        subresources=frozenset({"status"}),
+    )
+    ENABLED: ClassVar[dict[str, str]] = {"resource.twingate.com": "true"}
+
+    def body(self, annotations, load_balancer=None) -> kopf.Body:
+        raw: dict = {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "Ingress",
+            "metadata": {
+                "name": "x",
+                "namespace": "default",
+                "annotations": annotations,
+            },
+            "spec": {"rules": []},
+        }
+        if load_balancer is not None:
+            raw["status"] = {"loadBalancer": load_balancer}
+        return kopf.Body(cast(kopf.RawBody, raw))
+
+    def handler_ids(self, reason, old_body, new_body) -> list[str]:
+        # Kopf has no public API for "which handlers would run for this change".
+        changing = registries.get_default_registry()._changing  # noqa: SLF001
+        extra = changing.get_extra_fields(resource=self.RESOURCE)
+        storage = diffbase.AnnotationsDiffBaseStorage(prefix="twingate.com")
+        old = storage.build(body=old_body, extra_fields=extra) if old_body else None
+        new = storage.build(body=new_body, extra_fields=extra)
+        cause = causes.ChangingCause(
+            logger=logging.getLogger(),
+            indices=cast(Any, {}),
+            memo=cast(Any, None),
+            resource=self.RESOURCE,
+            patch=patches.Patch(),
+            body=new_body,
+            initial=False,
+            reason=reason,
+            diff=diffs.diff(old, new),
+            old=old,
+            new=new,
+        )
+        return [h.id for h in changing.get_handlers(cause=cause)]
+
+    def test_load_balancer_change_reconciles_once(self):
+        old = self.body(self.ENABLED, {"ingress": [{"hostname": "a"}]})
+        new = self.body(self.ENABLED, {"ingress": [{"hostname": "b"}]})
+
+        assert self.handler_ids(Reason.UPDATE, old, new) == ["twingate_ingress_create"]
+
+    def test_load_balancer_assigned_reconciles_once(self):
+        old = self.body(self.ENABLED)
+        new = self.body(self.ENABLED, {"ingress": [{"hostname": "b"}]})
+
+        assert self.handler_ids(Reason.UPDATE, old, new) == ["twingate_ingress_create"]
+
+    def test_create_reconciles_once(self):
+        new = self.body(self.ENABLED, {"ingress": [{"hostname": "a"}]})
+
+        assert self.handler_ids(Reason.CREATE, None, new) == ["twingate_ingress_create"]
+
+    def test_unannotated_ingress_is_ignored(self):
+        old = self.body({}, {"ingress": [{"hostname": "a"}]})
+        new = self.body({}, {"ingress": [{"hostname": "b"}]})
+
+        assert self.handler_ids(Reason.UPDATE, old, new) == []
+
+    def test_annotation_removed_routes_to_delete(self):
+        lb = {"ingress": [{"hostname": "a"}]}
+        old = self.body(self.ENABLED, lb)
+        new = self.body({}, lb)
+
+        assert self.handler_ids(Reason.UPDATE, old, new) == [REMOVED_HANDLER_ID]

@@ -94,16 +94,24 @@ def ingress_to_twingate_resource(ingress_body: Body, namespace: str) -> dict:
     return result
 
 
-# `field` adds status.loadBalancer to what Kopf diffs, so the handler also fires
-# when only the load balancer address changes (status is ignored otherwise).
+def _never(**_) -> bool:
+    return False
+
+
+# Kopf ignores `status` when diffing an object for update handlers, except for the
+# fields some handler for the resource watches. This handler never runs: it only
+# makes Kopf diff status.loadBalancer, so that `twingate_ingress_create`'s plain
+# on.update also fires when only the load balancer address changes. Putting
+# `on.field` on `twingate_ingress_create` itself would run it twice per change,
+# since Kopf gives a field handler its own id and so doesn't deduplicate them.
+@kopf.on.field(*INGRESS_RESOURCE, field="status.loadBalancer", when=_never)
+def twingate_ingress_diff_load_balancer(**_):
+    pass  # pragma: no cover
+
+
 @kopf.on.resume(*INGRESS_RESOURCE, annotations={ENABLED_ANNOTATION: "true"})
 @kopf.on.create(*INGRESS_RESOURCE, annotations={ENABLED_ANNOTATION: "true"})
 @kopf.on.update(*INGRESS_RESOURCE, annotations={ENABLED_ANNOTATION: "true"})
-@kopf.on.field(
-    *INGRESS_RESOURCE,
-    field="status.loadBalancer",
-    annotations={ENABLED_ANNOTATION: "true"},
-)
 def twingate_ingress_create(body, spec, namespace, meta, logger, reason, retry=0, **_):
     logger.info("twingate_ingress_create: %s", body)
 

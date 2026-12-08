@@ -37,3 +37,13 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
     verbs: ["get", "list", "watch", "patch"]
+
+  # Generated TwingateResources carry an ownerReference with blockOwnerDeletion: true.
+  # Clusters running the OwnerReferencesPermissionEnforcement admission plugin (e.g.
+  # OpenShift) only allow setting that with update on the owner's finalizers.
+  - apiGroups: [""]
+    resources: ["services/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses/finalizers"]
+    verbs: ["update"]

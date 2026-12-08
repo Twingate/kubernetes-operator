@@ -137,10 +137,19 @@ def kubectl_get(resource_type: str, resource_name: str) -> dict:
 
 
 def kubectl_patch(
-    resource: str, patch: dict | list, merge_type: str = "merge"
+    resource: str,
+    patch: dict | list,
+    merge_type: str = "merge",
+    *,
+    subresource: str | None = None,
 ) -> subprocess.CompletedProcess:
+    # `subresource="status"` writes fields only a controller normally sets, e.g. an
+    # Ingress's status.loadBalancer when no ingress controller is running.
     patch_str = json.dumps(patch).decode()
-    return kubectl(f"patch {resource} -p '{patch_str}' --type={merge_type}")
+    subresource_arg = f" --subresource={subresource}" if subresource else ""
+    return kubectl(
+        f"patch {resource} -p '{patch_str}' --type={merge_type}{subresource_arg}"
+    )
 
 
 # kubectl errors that waiting will not fix. Polling through them would only turn

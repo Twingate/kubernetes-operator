@@ -1,3 +1,5 @@
+import hashlib
+
 import kopf
 import kubernetes
 from kopf import Body
@@ -18,13 +20,32 @@ ADDRESS_ANNOTATION = "resource.twingate.com/address"
 # Ingresses serve HTTP and HTTPS, so the generated Network resource opens both.
 INGRESS_TCP_PORTS = (80, 443)
 
+INGRESS_RESOURCE_SUFFIX = "-ingress-resource"
+# Object names are DNS subdomains: at most 253 characters.
+MAX_OBJECT_NAME_LENGTH = 253
+NAME_HASH_LENGTH = 10
+
 
 def ingress_twingate_resource_name(ingress_name: str) -> str:
-    # A Service and an Ingress often share a name, and the Service flow already
-    # uses "<name>-resource", so the Ingress flow uses its own suffix. That doesn't
-    # rule out collisions (Service "web-ingress" vs Ingress "web"); the ownership
-    # check in create_or_replace_twingate_resource keeps them from clobbering.
-    return f"{ingress_name}-ingress-resource"
+    """Name of the TwingateResource generated for an Ingress.
+
+    A Service and an Ingress often share a name, and the Service flow already uses
+    "<name>-resource", so the Ingress flow uses its own suffix. That doesn't rule out
+    collisions (Service "web-ingress" vs Ingress "web"); the ownership check in
+    create_or_replace_twingate_resource keeps them from clobbering each other.
+
+    Ingress names can be up to 253 characters, so the suffix can overflow the limit.
+    Such names are truncated and made unique with a hash of the full Ingress name.
+    """
+    name = f"{ingress_name}{INGRESS_RESOURCE_SUFFIX}"
+    if len(name) <= MAX_OBJECT_NAME_LENGTH:
+        return name
+
+    digest = hashlib.sha256(ingress_name.encode()).hexdigest()[:NAME_HASH_LENGTH]
+    keep = MAX_OBJECT_NAME_LENGTH - len(INGRESS_RESOURCE_SUFFIX) - NAME_HASH_LENGTH - 1
+    # A DNS label can't end in "-" or ".", so trim those before adding "-<hash>".
+    prefix = ingress_name[:keep].rstrip("-.")
+    return f"{prefix}-{digest}{INGRESS_RESOURCE_SUFFIX}"
 
 
 def ingress_load_balancer_address(ingress_body: Body) -> str | None:

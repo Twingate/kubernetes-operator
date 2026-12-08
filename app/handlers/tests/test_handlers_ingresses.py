@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Any, ClassVar, cast
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +15,7 @@ from kopf._core.intents.causes import Reason
 from app.handlers.handlers_ingresses import (
     ingress_load_balancer_address,
     ingress_to_twingate_resource,
+    ingress_twingate_resource_name,
     twingate_ingress_annotation_removed,
     twingate_ingress_create,
 )
@@ -575,3 +577,56 @@ class TestIngressHandlerRouting:
         new = self.body({}, lb)
 
         assert self.handler_ids(Reason.UPDATE, old, new) == [REMOVED_HANDLER_ID]
+
+
+DNS_SUBDOMAIN = re.compile(
+    r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+)
+
+
+class TestIngressTwingateResourceName:
+    def test_short_name_unchanged(self):
+        assert ingress_twingate_resource_name("web") == "web-ingress-resource"
+
+    def test_longest_name_that_fits_unchanged(self):
+        name = "a" * (253 - len("-ingress-resource"))
+
+        assert ingress_twingate_resource_name(name) == f"{name}-ingress-resource"
+
+    @pytest.mark.parametrize(
+        "ingress_name",
+        [
+            pytest.param("a" * 237, id="one-over"),
+            pytest.param("a" * 253, id="max-length"),
+            pytest.param("a" * 224 + "." + "b" * 28, id="dot-at-cut"),
+            pytest.param("a" * 224 + "-" + "b" * 28, id="dash-at-cut"),
+        ],
+    )
+    def test_long_name_is_valid_and_bounded(self, ingress_name):
+        name = ingress_twingate_resource_name(ingress_name)
+
+        assert len(name) <= 253
+        assert name.endswith("-ingress-resource")
+        assert DNS_SUBDOMAIN.match(name)
+        assert ingress_twingate_resource_name(ingress_name) == name
+
+    def test_long_names_sharing_a_prefix_differ(self):
+        prefix = "a" * 240
+
+        assert ingress_twingate_resource_name(
+            prefix + "x"
+        ) != ingress_twingate_resource_name(prefix + "y")
+
+    def test_child_uses_truncated_name(self, example_ingress_body):
+        long_name = "a" * 250
+        raw = {
+            **example_ingress_body,
+            "metadata": {**example_ingress_body.metadata, "name": long_name},
+        }
+        child = ingress_to_twingate_resource(
+            kopf.Body(cast(kopf.RawBody, raw)), "default"
+        )
+
+        expected = ingress_twingate_resource_name(long_name)
+        assert child["metadata"]["name"] == expected
+        assert child["spec"]["name"] == expected

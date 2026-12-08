@@ -1,0 +1,313 @@
+from typing import cast
+from unittest.mock import MagicMock, patch
+
+import kopf
+import pytest
+import yaml
+from kopf._core.intents.causes import Reason
+
+from app.handlers.handlers_ingresses import (
+    ingress_load_balancer_address,
+    ingress_to_twingate_resource,
+    twingate_ingress_annotation_removed,
+    twingate_ingress_create,
+)
+
+EXPECTED_PROTOCOLS = {
+    "allowIcmp": False,
+    "tcp": {
+        "policy": "RESTRICTED",
+        "ports": [{"start": 80, "end": 80}, {"start": 443, "end": 443}],
+    },
+    "udp": {"policy": "RESTRICTED", "ports": []},
+}
+
+
+@pytest.fixture
+def example_ingress_body():
+    yaml_str = """
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: my-ingress
+      labels:
+        env: dev
+      annotations:
+        resource.twingate.com: "true"
+    spec:
+      ingressClassName: alb
+      rules:
+        - host: app.example.com
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: my-service
+                    port:
+                      number: 80
+    status:
+      loadBalancer:
+        ingress:
+          - hostname: k8s-default-myingres-123.us-east-1.elb.amazonaws.com
+    """
+    return kopf.Body(yaml.safe_load(yaml_str))
+
+
+def make_ingress_body(body: kopf.Body, *, annotations=None, status=None) -> kopf.Body:
+    raw = {
+        "apiVersion": body["apiVersion"],
+        "kind": body["kind"],
+        "metadata": {
+            **body.metadata,
+            "annotations": {**body.metadata.annotations, **(annotations or {})},
+        },
+        "spec": dict(body.spec),
+        "status": dict(body.status) if status is None else status,
+    }
+    return kopf.Body(cast(kopf.RawBody, raw))
+
+
+@pytest.fixture
+def k8s_customobjects_client_mock():
+    client_mock = MagicMock()
+    with patch("kubernetes.client.CustomObjectsApi") as k8sclient_mock:
+        k8sclient_mock.return_value = client_mock
+        yield client_mock
+
+
+class TestIngressLoadBalancerAddress:
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [
+            ({"loadBalancer": {"ingress": [{"hostname": "lb.example"}]}}, "lb.example"),
+            ({"loadBalancer": {"ingress": [{"ip": "10.0.0.1"}]}}, "10.0.0.1"),
+            (
+                {"loadBalancer": {"ingress": [{"hostname": "lb", "ip": "10.0.0.1"}]}},
+                "lb",
+            ),
+            (
+                {"loadBalancer": {"ingress": [{"ip": "10.0.0.1"}, {"ip": "10.0.0.2"}]}},
+                "10.0.0.1",
+            ),
+            ({"loadBalancer": {"ingress": [{}]}}, None),
+            ({"loadBalancer": {"ingress": []}}, None),
+            ({"loadBalancer": {}}, None),
+            ({}, None),
+        ],
+    )
+    def test_address(self, example_ingress_body, status, expected):
+        body = make_ingress_body(example_ingress_body, status=status)
+        assert ingress_load_balancer_address(body) == expected
+
+
+class TestIngressToTwingateResource:
+    def test_default(self, example_ingress_body):
+        assert ingress_to_twingate_resource(example_ingress_body, "default") == {
+            "apiVersion": "twingate.com/v1beta",
+            "kind": "TwingateResource",
+            "metadata": {
+                "name": "my-ingress-ingress-resource",
+                "labels": {"env": "dev"},
+            },
+            "spec": {
+                "name": "my-ingress-ingress-resource",
+                "address": "k8s-default-myingres-123.us-east-1.elb.amazonaws.com",
+                "protocols": EXPECTED_PROTOCOLS,
+            },
+        }
+
+    def test_no_alias_default_from_rules_host(self, example_ingress_body):
+        result = ingress_to_twingate_resource(example_ingress_body, "default")
+        assert "alias" not in result["spec"]
+
+    def test_extra_annotations(self, example_ingress_body):
+        body = make_ingress_body(
+            example_ingress_body,
+            annotations={
+                "resource.twingate.com/name": "My App",
+                "resource.twingate.com/alias": "app.example.com",
+                "resource.twingate.com/isVisible": "false",
+                "resource.twingate.com/type": "Network",
+            },
+        )
+
+        spec = ingress_to_twingate_resource(body, "default")["spec"]
+
+        assert spec["name"] == "My App"
+        assert spec["alias"] == "app.example.com"
+        assert spec["isVisible"] is False
+        assert spec["type"] == "Network"
+
+    def test_address_annotation_overrides_load_balancer(self, example_ingress_body):
+        body = make_ingress_body(
+            example_ingress_body,
+            annotations={"resource.twingate.com/address": "custom.example.com"},
+        )
+
+        spec = ingress_to_twingate_resource(body, "default")["spec"]
+
+        assert spec["address"] == "custom.example.com"
+
+    def test_address_annotation_used_without_load_balancer(self, example_ingress_body):
+        body = make_ingress_body(
+            example_ingress_body,
+            annotations={"resource.twingate.com/address": "custom.example.com"},
+            status={},
+        )
+
+        spec = ingress_to_twingate_resource(body, "default")["spec"]
+
+        assert spec["address"] == "custom.example.com"
+
+    def test_load_balancer_not_ready_raises_temporary_error(self, example_ingress_body):
+        body = make_ingress_body(example_ingress_body, status={})
+
+        with pytest.raises(kopf.TemporaryError, match="no load balancer address"):
+            ingress_to_twingate_resource(body, "default")
+
+    @pytest.mark.parametrize("resource_type", ["WebApp", "Kubernetes", "Bogus"])
+    def test_unsupported_resource_type(self, example_ingress_body, resource_type):
+        body = make_ingress_body(
+            example_ingress_body,
+            annotations={"resource.twingate.com/type": resource_type},
+        )
+
+        with pytest.raises(kopf.PermanentError, match="Unsupported resource type"):
+            ingress_to_twingate_resource(body, "default")
+
+
+class TestTwingateIngressCreate:
+    def call(self, body, reason=Reason.CREATE):
+        twingate_ingress_create(
+            body, body.spec, "default", body.metadata, MagicMock(), reason
+        )
+
+    def test_creates_twingate_resource(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = None
+
+        self.call(example_ingress_body)
+
+        expected = ingress_to_twingate_resource(example_ingress_body, "default")
+        kopf_adopt_mock.assert_called_once_with(expected)
+        k8s_customobjects_client_mock.create_namespaced_custom_object.assert_called_once_with(
+            "twingate.com", "v1beta", "default", "twingateresources", expected
+        )
+        k8s_customobjects_client_mock.replace_namespaced_custom_object.assert_not_called()
+
+    def test_load_balancer_change_updates_child_address(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = {
+            "metadata": {"name": "my-ingress-ingress-resource", "labels": {}},
+            "spec": {
+                "id": "1",
+                "name": "my-ingress-ingress-resource",
+                "address": "old-lb.example.com",
+                "protocols": EXPECTED_PROTOCOLS,
+            },
+        }
+
+        self.call(example_ingress_body, Reason.UPDATE)
+
+        k8s_customobjects_client_mock.replace_namespaced_custom_object.assert_called_once_with(
+            "twingate.com",
+            "v1beta",
+            "default",
+            "twingateresources",
+            "my-ingress-ingress-resource",
+            {
+                "metadata": {
+                    "name": "my-ingress-ingress-resource",
+                    "labels": {"env": "dev"},
+                },
+                "spec": {
+                    "id": "1",
+                    "name": "my-ingress-ingress-resource",
+                    "address": "k8s-default-myingres-123.us-east-1.elb.amazonaws.com",
+                    "protocols": EXPECTED_PROTOCOLS,
+                },
+            },
+        )
+        k8s_customobjects_client_mock.create_namespaced_custom_object.assert_not_called()
+
+    def test_replace_without_id_when_child_not_synced_yet(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = {
+            "metadata": {"name": "my-ingress-ingress-resource", "labels": {}},
+            "spec": {"name": "my-ingress-ingress-resource", "address": "old"},
+        }
+
+        self.call(example_ingress_body, Reason.UPDATE)
+
+        replaced = (
+            k8s_customobjects_client_mock.replace_namespaced_custom_object.call_args[0][
+                5
+            ]
+        )
+        assert "id" not in replaced["spec"]
+
+    def test_load_balancer_not_ready_does_not_touch_k8s(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+    ):
+        body = make_ingress_body(example_ingress_body, status={})
+
+        with pytest.raises(kopf.TemporaryError):
+            self.call(body)
+
+        k8s_customobjects_client_mock.create_namespaced_custom_object.assert_not_called()
+        k8s_customobjects_client_mock.replace_namespaced_custom_object.assert_not_called()
+
+
+class TestTwingateIngressAnnotationRemoved:
+    def call(self, body):
+        twingate_ingress_annotation_removed(
+            body, body.spec, "default", body.metadata, MagicMock()
+        )
+
+    def test_deletes_twingate_resource_when_it_exists(
+        self, example_ingress_body, kopf_info_mock, k8s_customobjects_client_mock
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = {
+            "metadata": {"name": "my-ingress-ingress-resource"},
+            "spec": {"id": "1", "name": "my-ingress-ingress-resource"},
+        }
+
+        self.call(example_ingress_body)
+
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_called_once_with(
+            "twingate.com",
+            "v1beta",
+            "default",
+            "twingateresources",
+            "my-ingress-ingress-resource",
+        )
+
+    def test_does_not_delete_when_twingate_resource_does_not_exist(
+        self, example_ingress_body, kopf_info_mock, k8s_customobjects_client_mock
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = None
+
+        self.call(example_ingress_body)
+
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()

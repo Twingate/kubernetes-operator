@@ -31,3 +31,9 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Annotated Ingresses: the operator generates a TwingateResource per Ingress and
+  # patches Kopf's progress annotations onto it.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "patch"]

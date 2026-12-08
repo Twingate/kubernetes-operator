@@ -1,0 +1,152 @@
+import kopf
+import kubernetes
+from kopf import Body
+
+from app.crds import ResourceType
+from app.handlers.handlers_services import (
+    ALLOWED_EXTRA_ANNOTATIONS,
+    create_or_replace_twingate_resource,
+    k8s_get_twingate_resource,
+)
+
+INGRESS_RESOURCE = ("networking.k8s.io", "v1", "ingresses")
+ENABLED_ANNOTATION = "resource.twingate.com"
+ADDRESS_ANNOTATION = "resource.twingate.com/address"
+
+# Ingresses serve HTTP and HTTPS, so the generated Network resource opens both.
+INGRESS_TCP_PORTS = (80, 443)
+
+
+def ingress_twingate_resource_name(ingress_name: str) -> str:
+    # A Service and an Ingress often share a name, and the Service flow already
+    # uses "<name>-resource", so the Ingress flow needs its own suffix.
+    return f"{ingress_name}-ingress-resource"
+
+
+def ingress_load_balancer_address(ingress_body: Body) -> str | None:
+    """Return the Ingress's load balancer address, or None while it's not ready.
+
+    Prefers ``hostname`` over ``ip``: providers that publish a hostname (e.g. AWS
+    ALB) keep it stable while the IPs behind it change.
+    """
+    load_balancer = ingress_body.status.get("loadBalancer") or {}
+    lb_ingress = load_balancer.get("ingress") or []
+    if not lb_ingress:
+        return None
+
+    first = lb_ingress[0]
+    return first.get("hostname") or first.get("ip") or None
+
+
+def ingress_to_twingate_resource(ingress_body: Body, namespace: str) -> dict:
+    meta = ingress_body.metadata
+    ingress_name = ingress_body.meta.name
+    resource_object_name = ingress_twingate_resource_name(ingress_name)
+
+    address = meta.annotations.get(ADDRESS_ANNOTATION) or (
+        ingress_load_balancer_address(ingress_body)
+    )
+    if not address:
+        raise kopf.TemporaryError(
+            f"Ingress '{ingress_name}' in namespace '{namespace}' has no load "
+            f"balancer address yet; set the {ADDRESS_ANNOTATION} annotation to "
+            "use a different address.",
+            delay=30,
+        )
+
+    result: dict = {
+        "apiVersion": "twingate.com/v1beta",
+        "kind": "TwingateResource",
+        "metadata": {
+            "name": resource_object_name,
+            "labels": dict(meta.labels),
+        },
+        "spec": {
+            "name": resource_object_name,
+            "address": address,
+        },
+    }
+
+    for key, convert_f in ALLOWED_EXTRA_ANNOTATIONS:
+        if value := meta.annotations.get(f"resource.twingate.com/{key}"):
+            result["spec"][key] = convert_f(value)
+
+    resource_type = result["spec"].get("type")
+    if resource_type not in (None, ResourceType.NETWORK):
+        raise kopf.PermanentError(
+            f"Unsupported resource type {resource_type!r} for an Ingress; must be "
+            f"{ResourceType.NETWORK.value!r}."
+        )
+
+    result["spec"]["protocols"] = {
+        "allowIcmp": False,
+        "tcp": {
+            "policy": "RESTRICTED",
+            "ports": [{"start": port, "end": port} for port in INGRESS_TCP_PORTS],
+        },
+        "udp": {"policy": "RESTRICTED", "ports": []},
+    }
+
+    return result
+
+
+# `field` adds status.loadBalancer to what Kopf diffs, so the handler also fires
+# when only the load balancer address changes (status is ignored otherwise).
+@kopf.on.resume(*INGRESS_RESOURCE, annotations={ENABLED_ANNOTATION: "true"})
+@kopf.on.create(*INGRESS_RESOURCE, annotations={ENABLED_ANNOTATION: "true"})
+@kopf.on.update(*INGRESS_RESOURCE, annotations={ENABLED_ANNOTATION: "true"})
+@kopf.on.field(
+    *INGRESS_RESOURCE,
+    field="status.loadBalancer",
+    annotations={ENABLED_ANNOTATION: "true"},
+)
+def twingate_ingress_create(body, spec, namespace, meta, logger, reason, **_):
+    logger.info("twingate_ingress_create: %s", body)
+
+    resource_subobject = ingress_to_twingate_resource(body, namespace)
+    kopf.adopt(resource_subobject)
+
+    kapi = kubernetes.client.CustomObjectsApi()
+    existing_resource_object = k8s_get_twingate_resource(
+        namespace, resource_subobject["metadata"]["name"], kapi
+    )
+    create_or_replace_twingate_resource(
+        kapi,
+        namespace,
+        resource_subobject,
+        existing_resource_object,
+        owner_body=body,
+        logger=logger,
+        event_reason=f"twingate_ingress_create ({reason.value})",
+    )
+
+
+# Use Tuple for the field to properly escape dots in the annotation key.
+@kopf.on.update(
+    *INGRESS_RESOURCE,
+    field=("metadata", "annotations", ENABLED_ANNOTATION),
+    old="true",
+)
+def twingate_ingress_annotation_removed(body, spec, namespace, meta, logger, **_):
+    logger.info("twingate_ingress_annotation_removed: %s", spec)
+
+    resource_object_name = ingress_twingate_resource_name(body.meta.name)
+
+    kapi = kubernetes.client.CustomObjectsApi()
+    if not k8s_get_twingate_resource(namespace, resource_object_name, kapi):
+        kopf.info(
+            body,
+            reason="twingate_ingress_annotation_removed",
+            message=f"TwingateResource {resource_object_name} does not exist",
+        )
+        return
+
+    logger.info("Deleting TwingateResource: %s", resource_object_name)
+    kapi.delete_namespaced_custom_object(
+        "twingate.com", "v1beta", namespace, "twingateresources", resource_object_name
+    )
+    kopf.info(
+        body,
+        reason="twingate_ingress_annotation_removed",
+        message=f"Deleted TwingateResource {resource_object_name}",
+    )

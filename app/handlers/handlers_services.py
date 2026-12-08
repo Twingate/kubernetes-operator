@@ -223,16 +223,47 @@ def twingate_service_create(body, spec, namespace, meta, logger, reason, **_):
     resource_object_name = resource_subobject["metadata"]["name"]
 
     kapi = kubernetes.client.CustomObjectsApi()
-    if existing_resource_object := k8s_get_twingate_resource(
+    existing_resource_object = k8s_get_twingate_resource(
         namespace, resource_object_name, kapi
-    ):
+    )
+    if existing_resource_object:
         delete_if_resource_type_changes(
             kapi, namespace, existing_resource_object, resource_subobject, body, logger
         )
 
+    create_or_replace_twingate_resource(
+        kapi,
+        namespace,
+        resource_subobject,
+        existing_resource_object,
+        owner_body=body,
+        logger=logger,
+        event_reason=f"twingate_service_create ({reason.value})",
+    )
+
+
+def create_or_replace_twingate_resource(
+    kapi: kubernetes.client.CustomObjectsApi,
+    namespace: str,
+    resource_subobject: dict,
+    existing_resource_object: dict | None,
+    *,
+    owner_body: Body,
+    logger,
+    event_reason: str,
+) -> None:
+    """Create a generated child TwingateResource, or replace the existing one.
+
+    Replacing keeps the existing ``spec.id`` so the child stays bound to the
+    Twingate Resource it already provisioned.
+    """
+    resource_object_name = resource_subobject["metadata"]["name"]
+
+    if existing_resource_object:
         logger.info("TwingateResource already exists: %s", existing_resource_object)
+        existing_id = existing_resource_object["spec"].get("id")
         existing_resource_object["spec"] = {
-            "id": existing_resource_object["spec"]["id"],
+            **({"id": existing_id} if existing_id else {}),
             **resource_subobject["spec"],
         }
         existing_resource_object["metadata"]["labels"] = resource_subobject["metadata"][
@@ -247,8 +278,8 @@ def twingate_service_create(body, spec, namespace, meta, logger, reason, **_):
             existing_resource_object,
         )
         kopf.info(
-            body,
-            reason=f"twingate_service_create ({reason.value})",
+            owner_body,
+            reason=event_reason,
             message=f"Updated TwingateResource {resource_object_name}",
         )
     else:
@@ -257,8 +288,8 @@ def twingate_service_create(body, spec, namespace, meta, logger, reason, **_):
         )
         logger.info("create_namespaced_custom_object response: %s", api_response)
         kopf.info(
-            body,
-            reason=f"twingate_service_create ({reason.value})",
+            owner_body,
+            reason=event_reason,
             message=f"Created TwingateResource {resource_object_name}",
         )
 

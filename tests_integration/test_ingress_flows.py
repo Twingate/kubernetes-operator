@@ -11,8 +11,9 @@ No ingress controller runs in the test cluster, so each test plays its part: it
 writes ``status.loadBalancer`` through the status subresource
 (``kubectl_patch(..., subresource="status")``). Tests that don't exercise the
 missing-address retry create the Ingress with the status already set
-(``kubectl_create_ingress_with_load_balancer``), to skip the 30s retry delay. The Ingresses use an IngressClass
-that does not exist, so a controller that does happen to run leaves them alone.
+(``kubectl_create_ingress_with_load_balancer``), to skip the 30s retry delay. The
+Ingresses use an IngressClass that does not exist, so a controller that does happen
+to run leaves them alone.
 
 Kopf signals the tests wait on, instead of sleeping:
 
@@ -20,8 +21,6 @@ Kopf signals the tests wait on, instead of sleeping:
   ``TemporaryError`` message while the handler retries for a missing address.
 - ``twingate.com/last-handled-configuration`` (diffbase annotation): written once
   every handler of a cause has finished, successfully or with a permanent failure.
-  It includes ``status.loadBalancer``, which the ``kopf.on.field`` handler adds to
-  the diffed fields, so it also shows that a load balancer change was handled.
 
 Cases:
 
@@ -42,7 +41,6 @@ Cases:
 """
 
 import subprocess
-from collections.abc import Callable
 from unittest.mock import ANY
 
 import orjson as json
@@ -137,27 +135,14 @@ def assert_not_found(resource_type: str, resource_name: str) -> None:
     assert b"(NotFound)" in (exc_info.value.stderr or b"")
 
 
-def wait_ingress_handled(
-    ingress_name: str,
-    predicate: Callable[[dict], bool] = lambda _: True,
-    *,
-    description: str = "a handled configuration",
-) -> dict:
-    """Wait until Kopf has finished a cause whose stored essence matches ``predicate``."""
-
-    def _handled(obj: dict) -> bool:
-        annotations = obj["metadata"].get("annotations", {})
-        if LAST_HANDLED_ANNOTATION not in annotations:
-            return False
-        return predicate(json.loads(annotations[LAST_HANDLED_ANNOTATION]))
-
+def wait_ingress_handled(ingress_name: str, *, description: str) -> dict:
+    """Wait until Kopf has stored a handled configuration for the Ingress."""
     return kubectl_wait_object(
-        "ingress", ingress_name, _handled, description=description
+        "ingress",
+        ingress_name,
+        lambda o: LAST_HANDLED_ANNOTATION in o["metadata"].get("annotations", {}),
+        description=description,
     )
-
-
-def handled_load_balancer(essence: dict) -> dict:
-    return essence.get("status", {}).get("loadBalancer") or {}
 
 
 def wait_address(resource_name: str, address: str) -> dict:
@@ -192,7 +177,7 @@ def test_ingress_flows(run_kopf, random_name_generator):
             kubectl_create(INGRESS_OBJ)
             ingress = kubectl_get("ingress", ingress_name)
 
-            # (a) Without a load balancer address the handler records a retry and
+            # Without a load balancer address the handler records a retry and
             # creates nothing.
             kubectl_wait_object(
                 "ingress",
@@ -235,7 +220,7 @@ def test_ingress_flows(run_kopf, random_name_generator):
             assert backend is not None
             assert backend.address.value == hostname
 
-            # (b) A change to the load balancer status alone updates the address in
+            # A change to the load balancer status alone updates the address in
             # place, keeping the Twingate Resource it is bound to.
             set_load_balancer(ingress_name, {"hostname": new_hostname})
             tgr = wait_address(resource_name, new_hostname)
@@ -254,7 +239,7 @@ def test_ingress_flows(run_kopf, random_name_generator):
                 description=f"backend Resource {resource_id} address {new_hostname!r}",
             )
 
-            # (f) Deleting the Ingress garbage-collects the child, and the child's
+            # Deleting the Ingress garbage-collects the child, and the child's
             # delete handler removes the backend Resource.
             kubectl_delete_wait("ingress", ingress_name)
             kubectl_delete_wait(
@@ -287,7 +272,7 @@ def test_ingress_flows_ip_fallback(run_kopf, random_name_generator):
             # handler ends up reading the ip (at worst on its 30s retry).
             set_load_balancer(ingress_name, {"ip": ip})
 
-            # (c) With no hostname, the ip is used.
+            # With no hostname, the ip is used.
             tgr = wait_address(resource_name, ip)
             assert tgr["spec"]["name"] == resource_name
             assert tgr["spec"]["protocols"] == INGRESS_PROTOCOLS
@@ -348,7 +333,7 @@ def test_ingress_flows_annotation_disabled(
                 "twingateresource", resource_name, "twingate_resource_create"
             )
 
-            # (e) Disabling the annotation deletes the child, not the Ingress.
+            # Disabling the annotation deletes the child, not the Ingress.
             kubectl_patch(f"ingress/{ingress_name}", annotation_patch, "json")
             kubectl_delete_wait(
                 "twingateresource", resource_name, perform_deletion=False
@@ -379,7 +364,7 @@ def test_ingress_flows_unsupported_type(run_kopf, random_name_generator):
                 )
             )
 
-            # (g) The handler fails permanently. Kopf stores the handled
+            # The handler fails permanently. Kopf stores the handled
             # configuration once it gives up, and by then no child exists.
             wait_ingress_handled(
                 ingress_name, description="the create to fail permanently"

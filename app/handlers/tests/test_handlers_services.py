@@ -9,11 +9,13 @@ from kopf._core.intents.causes import Reason
 from app.crds import ResourceType
 from app.handlers.handlers_services import (
     ALLOWED_EXTRA_ANNOTATIONS,
+    GENERATED_FROM_ANNOTATION,
     ChildOwnership,
     classify_child_ownership,
     create_or_replace_twingate_resource,
     k8s_get_twingate_resource,
     merge_owner_references,
+    owner_identity,
     service_to_twingate_resource,
     twingate_service_annotation_removed,
     twingate_service_create,
@@ -466,14 +468,14 @@ class TestTwingateServiceCreate:
             Reason.CREATE,
         )
 
+        expected = service_to_twingate_resource(example_service_body, "default")
+        expected["metadata"]["annotations"] = {
+            GENERATED_FROM_ANNOTATION: "Service/my-service"
+        }
         k8s_customobjects_client_mock.patch_namespaced_custom_object.assert_not_called()
         k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
         k8s_customobjects_client_mock.create_namespaced_custom_object.assert_called_once_with(
-            "twingate.com",
-            "v1beta",
-            "default",
-            "twingateresources",
-            service_to_twingate_resource(example_service_body, "default"),
+            "twingate.com", "v1beta", "default", "twingateresources", expected
         )
 
     def test_update_service_propogates_changes_to_twingate_resource(
@@ -503,7 +505,11 @@ class TestTwingateServiceCreate:
             },
         }
         updated_resource = {
-            "metadata": {**existing_resource["metadata"], "labels": {"env": "dev"}},
+            "metadata": {
+                **existing_resource["metadata"],
+                "labels": {"env": "dev"},
+                "annotations": {GENERATED_FROM_ANNOTATION: "Service/my-service"},
+            },
             "spec": {
                 **existing_resource["spec"],
                 "alias": "myapp.internal",
@@ -690,6 +696,28 @@ def existing_tr(name: str, owner_refs: list[dict] | None, **spec) -> dict:
     }
 
 
+def orphaned_tr(name: str, generated_from: str) -> dict:
+    tr = existing_tr(name, None)
+    tr["metadata"]["annotations"] = {GENERATED_FROM_ANNOTATION: generated_from}
+    return tr
+
+
+class TestOwnerIdentity:
+    def test_core_kind_has_no_group(self, example_service_body):
+        assert owner_identity(example_service_body) == "Service/my-service"
+
+    def test_grouped_kind_includes_group(self):
+        body = kopf.Body(
+            {
+                "apiVersion": "networking.k8s.io/v1",
+                "kind": "Ingress",
+                "metadata": {"name": "web"},
+            }
+        )
+
+        assert owner_identity(body) == "Ingress.networking.k8s.io/web"
+
+
 class TestClassifyChildOwnership:
     @pytest.mark.parametrize(
         ("refs", "expected"),
@@ -720,6 +748,43 @@ class TestClassifyChildOwnership:
         child = existing_tr("my-service-resource", refs_by_case[refs])
 
         assert classify_child_ownership(child, example_service_body) == expected
+
+    def test_orphan_generated_from_this_owner(self, example_service_body):
+        child = orphaned_tr("my-service-resource", "Service/my-service")
+
+        assert (
+            classify_child_ownership(child, example_service_body)
+            == ChildOwnership.ORPHANED
+        )
+
+    @pytest.mark.parametrize(
+        "generated_from",
+        [
+            pytest.param("Service/other", id="other-name"),
+            pytest.param("Ingress.networking.k8s.io/my-service", id="other-kind"),
+            pytest.param("", id="empty"),
+        ],
+    )
+    def test_orphan_generated_from_another_object_is_unowned(
+        self, example_service_body, generated_from
+    ):
+        child = orphaned_tr("my-service-resource", generated_from)
+
+        assert (
+            classify_child_ownership(child, example_service_body)
+            == ChildOwnership.UNOWNED
+        )
+
+    def test_owner_references_take_precedence_over_generated_from(
+        self, example_service_body
+    ):
+        child = orphaned_tr("my-service-resource", "Service/my-service")
+        child["metadata"]["ownerReferences"] = [INGRESS_OWNER_REF]
+
+        assert (
+            classify_child_ownership(child, example_service_body)
+            == ChildOwnership.FOREIGN
+        )
 
     def test_no_metadata_is_unowned(self, example_service_body):
         assert (
@@ -856,6 +921,61 @@ class TestCreateOrReplaceOwnership:
         k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
         assert "Adopted TwingateResource" in kopf_info_mock.call_args.kwargs["message"]
 
+    def test_orphan_is_adopted_in_place(
+        self, example_service_body, kopf_info_mock, k8s_customobjects_client_mock
+    ):
+        # `kubectl delete service --cascade=orphan` strips the reference, and the
+        # Service is then recreated.
+        existing = orphaned_tr("my-service-resource", "Service/my-service")
+
+        self.call(example_service_body, existing)
+
+        replaced = (
+            k8s_customobjects_client_mock.replace_namespaced_custom_object.call_args[0][
+                5
+            ]
+        )
+        assert replaced["metadata"]["ownerReferences"] == [
+            owner_ref(example_service_body)
+        ]
+        assert replaced["metadata"]["annotations"] == {
+            GENERATED_FROM_ANNOTATION: "Service/my-service"
+        }
+        assert replaced["spec"]["id"] == "1"
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
+        assert kopf_info_mock.call_args.kwargs["message"] == (
+            "Adopted orphaned TwingateResource my-service-resource, generated from "
+            "Service/my-service"
+        )
+
+    def test_refuses_orphan_of_another_object(
+        self, example_service_body, kopf_info_mock, k8s_customobjects_client_mock
+    ):
+        existing = orphaned_tr("my-service-resource", "Service/other")
+
+        with pytest.raises(kopf.TemporaryError, match="is not owned by Service"):
+            self.call(example_service_body, existing)
+
+        self.assert_no_writes(k8s_customobjects_client_mock)
+
+    def test_replace_keeps_other_annotations(
+        self, example_service_body, kopf_info_mock, k8s_customobjects_client_mock
+    ):
+        existing = existing_tr("my-service-resource", [owner_ref(example_service_body)])
+        existing["metadata"]["annotations"] = {"example.com/note": "keep"}
+
+        self.call(example_service_body, existing)
+
+        replaced = (
+            k8s_customobjects_client_mock.replace_namespaced_custom_object.call_args[0][
+                5
+            ]
+        )
+        assert replaced["metadata"]["annotations"] == {
+            "example.com/note": "keep",
+            GENERATED_FROM_ANNOTATION: "Service/my-service",
+        }
+
     @pytest.mark.parametrize(("retry", "delay"), [(0, 10), (2, 30), (10, 60)])
     def test_terminating_resource_waits(
         self,
@@ -975,6 +1095,24 @@ class TestServiceAnnotationRemovedOwnership:
         self.call(example_service_body)
 
         k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
+
+    def test_deletes_orphan_generated_from_this_service(
+        self, example_service_body, kopf_info_mock, k8s_customobjects_client_mock
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            orphaned_tr("my-service-resource", "Service/my-service")
+        )
+
+        self.call(example_service_body)
+
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_called_once_with(
+            "twingate.com",
+            "v1beta",
+            "default",
+            "twingateresources",
+            "my-service-resource",
+            body=delete_options("tr-uid"),
+        )
 
     def test_deletes_resource_left_by_previous_owner(
         self, example_service_body, kopf_info_mock, k8s_customobjects_client_mock

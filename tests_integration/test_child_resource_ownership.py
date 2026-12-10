@@ -17,6 +17,9 @@ Cases:
   creates its child, which then loses its owner reference or gets another owner.
   Removing the annotation runs the annotation-removed handler, which leaves the
   child alone and says so in an event.
+- ``test_orphaned_resource_adopted``: deleting a Service/Ingress with
+  ``--cascade=orphan`` leaves its child with no owner; the recreated owner adopts it
+  in place (same ``spec.id``), and removing the annotation then deletes it.
 - ``test_service_recreated_while_resource_terminating``: a test finalizer holds the old
   child in Terminating; the recreated Service waits, then creates a new child it owns.
 - ``test_service_force_replaced_keeps_resource``: ``kubectl replace --force`` on the
@@ -45,6 +48,7 @@ from tests_integration.utils import (
 
 ENABLED_ANNOTATION = "resource.twingate.com"
 LAST_HANDLED_ANNOTATION = "twingate.com/last-handled-configuration"
+GENERATED_FROM_ANNOTATION = "twingate.com/generated-from"
 HOLD_FINALIZER = "test.twingate.com/hold"
 
 # No IngressClass by this name exists, so no ingress controller touches the Ingress.
@@ -324,8 +328,9 @@ def test_annotation_removal_keeps_resource_it_does_not_own(
             )
             wait_handled_with_annotation(owner_kind, owner_name)
 
-            # The child stops being this owner's: its owner reference is removed,
-            # or replaced with another object's.
+            # The child stops being this owner's: it's released (no owner reference,
+            # and no record of what it was generated from, like a hand-made one),
+            # or its owner reference is replaced with another object's.
             refs = []
             if new_owner == "configmap":
                 kubectl_create(configmap_manifest(configmap_name))
@@ -338,10 +343,10 @@ def test_annotation_removal_keeps_resource_it_does_not_own(
                         "uid": configmap["metadata"]["uid"],
                     }
                 ]
-            kubectl_patch(
-                f"twingateresource/{resource_name}",
-                {"metadata": {"ownerReferences": refs}},
-            )
+            metadata: dict = {"ownerReferences": refs}
+            if new_owner == "none":
+                metadata["annotations"] = {GENERATED_FROM_ANNOTATION: None}
+            kubectl_patch(f"twingateresource/{resource_name}", {"metadata": metadata})
             tgr = kubectl_get("twingateresource", resource_name)
 
             # The annotation-removed handler runs, and leaves the child alone.
@@ -356,6 +361,73 @@ def test_annotation_removal_keeps_resource_it_does_not_own(
             kubectl(f"delete {owner_kind} {owner_name} --ignore-not-found")
             # Garbage collection then deletes the child it owns.
             kubectl(f"delete configmap {configmap_name} --ignore-not-found")
+
+    assert runner.exception is None
+    assert runner.exit_code == 0
+
+
+@pytest.mark.parametrize("owner_kind", ["service", "ingress"])
+def test_orphaned_resource_adopted(run_kopf, random_name_generator, owner_kind):
+    owner_name = random_name_generator("test-own")
+    if owner_kind == "service":
+        resource_name = f"{owner_name}-resource"
+        expected_kind = "Service"
+    else:
+        resource_name = f"{owner_name}-ingress-resource"
+        expected_kind = "Ingress"
+
+    def create_owner() -> dict:
+        if owner_kind == "ingress":
+            kubectl_create_ingress_with_load_balancer(
+                ingress_manifest(owner_name),
+                {"hostname": f"{owner_name}.example.com"},
+            )
+        else:
+            kubectl_create(service_manifest(owner_name))
+        return kubectl_get(owner_kind, owner_name)
+
+    with run_kopf(
+        enable_connector_reconciler=False, enable_group_reconciler=False
+    ) as runner:
+        try:
+            create_owner()
+            tgr = kubectl_wait_object_handler_success(
+                "twingateresource", resource_name, "twingate_resource_create"
+            )
+
+            # Orphan deletion strips the owner reference instead of deleting the child.
+            kubectl(f"delete {owner_kind} {owner_name} --cascade=orphan")
+            kubectl_delete_wait(owner_kind, owner_name, perform_deletion=False)
+            kubectl_wait_object(
+                "twingateresource",
+                resource_name,
+                lambda o: not o["metadata"].get("ownerReferences"),
+                description="the child to lose its owner reference",
+            )
+
+            # The recreated owner adopts the same child, still bound to its
+            # Twingate Resource.
+            new_owner = create_owner()
+            adopted = kubectl_wait_object(
+                "twingateresource",
+                resource_name,
+                lambda o: (
+                    owners(o)
+                    == [(expected_kind, owner_name, new_owner["metadata"]["uid"])]
+                ),
+                description="the recreated owner to adopt the child",
+            )
+            assert adopted["metadata"]["uid"] == tgr["metadata"]["uid"]
+            assert adopted["spec"]["id"] == tgr["spec"]["id"]
+
+            # It's the owner's child again, so removing the annotation deletes it.
+            wait_handled_with_annotation(owner_kind, owner_name)
+            remove_annotation(owner_kind, owner_name)
+            kubectl_delete_wait(
+                "twingateresource", resource_name, perform_deletion=False
+            )
+        finally:
+            kubectl(f"delete {owner_kind} {owner_name} --ignore-not-found")
 
     assert runner.exception is None
     assert runner.exit_code == 0

@@ -57,11 +57,30 @@ class ChildOwnership(StrEnum):
     # Owned by some other object (e.g. a Service and an Ingress whose generated
     # names collide).
     FOREIGN = "foreign"
+    # No ownerReferences, but GENERATED_FROM_ANNOTATION names an object with the
+    # owner's kind, API group and name: its owner was deleted with
+    # `--cascade=orphan`, which strips the reference, and has been recreated.
+    ORPHANED = "orphaned"
     # No ownerReferences: created by hand, or released by `_release_service_ownership`.
     UNOWNED = "unowned"
 
 
+# Ownership states in which the owner may replace or delete the child.
+MANAGEABLE_OWNERSHIP = (
+    ChildOwnership.OWNED,
+    ChildOwnership.STALE,
+    ChildOwnership.ORPHANED,
+)
+
 OWNERSHIP_CONFLICT_RETRY_DELAY = 300
+
+# Records which object a TwingateResource was generated from, as "<Kind>/<name>" or
+# "<Kind>.<group>/<name>". Unlike an ownerReference it survives orphan deletion, so a
+# recreated owner can adopt its child, while a hand-made TwingateResource (which
+# lacks it) is still never taken over. It's under Kopf's storage prefix (see
+# main.py), so Kopf leaves it out of the TwingateResource's diff, and setting it
+# doesn't trigger the TwingateResource update handler.
+GENERATED_FROM_ANNOTATION = "twingate.com/generated-from"
 
 
 def api_group(api_version: str | None) -> str:
@@ -79,9 +98,23 @@ def _is_same_owner_identity(ref: dict, owner_body: Body) -> bool:
     )
 
 
+def owner_identity(owner_body: Body) -> str:
+    """The owner as GENERATED_FROM_ANNOTATION records it, e.g. "Ingress.networking.k8s.io/web"."""
+    kind = owner_body.get("kind")
+    group = api_group(owner_body.get("apiVersion"))
+    kind_and_group = f"{kind}.{group}" if group else kind
+    return f"{kind_and_group}/{owner_body.meta.name}"
+
+
 def classify_child_ownership(child: dict, owner_body: Body) -> ChildOwnership:
-    refs = child.get("metadata", {}).get("ownerReferences") or []
+    metadata = child.get("metadata", {})
+    refs = metadata.get("ownerReferences") or []
     if not refs:
+        generated_from = (metadata.get("annotations") or {}).get(
+            GENERATED_FROM_ANNOTATION
+        )
+        if generated_from == owner_identity(owner_body):
+            return ChildOwnership.ORPHANED
         return ChildOwnership.UNOWNED
 
     owner_uid = owner_body.meta.uid
@@ -100,14 +133,14 @@ def describe_owners(child: dict) -> str:
 
 
 def ensure_child_ownership(child: dict, owner_body: Body) -> ChildOwnership:
-    """Return OWNED or STALE; refuse to touch a TwingateResource we don't own.
+    """Return OWNED, STALE or ORPHANED; refuse to touch a TwingateResource we don't own.
 
     Raises ``kopf.TemporaryError`` (not permanent) because the conflict usually clears
     without the owner changing: the other owner is deleted, its annotation removed, or
     the TwingateResource deleted by hand.
     """
     ownership = classify_child_ownership(child, owner_body)
-    if ownership in (ChildOwnership.OWNED, ChildOwnership.STALE):
+    if ownership in MANAGEABLE_OWNERSHIP:
         return ownership
 
     name = child["metadata"]["name"]
@@ -161,7 +194,7 @@ def may_delete_child(
         return False
 
     ownership = classify_child_ownership(child, owner_body)
-    if ownership in (ChildOwnership.OWNED, ChildOwnership.STALE):
+    if ownership in MANAGEABLE_OWNERSHIP:
         return True
 
     logger.warning(
@@ -425,11 +458,16 @@ def create_or_replace_twingate_resource(
     """Create a generated child TwingateResource, or replace the existing one.
 
     Only a child owned by ``owner_body`` is replaced, or one left over from a previous
-    owner of the same kind and name (deleted and recreated), which is taken over in
-    place. Replacing keeps the existing ``spec.id`` so the child stays bound to the
-    Twingate Resource it already provisioned.
+    owner of the same kind and name (deleted and recreated, possibly with
+    ``--cascade=orphan``), which is taken over in place. Replacing keeps the existing
+    ``spec.id`` so the child stays bound to the Twingate Resource it already
+    provisioned.
     """
     resource_object_name = resource_subobject["metadata"]["name"]
+    generated_from = owner_identity(owner_body)
+    resource_subobject["metadata"].setdefault("annotations", {})[
+        GENERATED_FROM_ANNOTATION
+    ] = generated_from
 
     if not existing_resource_object:
         try:
@@ -478,6 +516,7 @@ def create_or_replace_twingate_resource(
     }
     metadata = existing_resource_object["metadata"]
     metadata["labels"] = resource_subobject["metadata"]["labels"]
+    metadata.setdefault("annotations", {})[GENERATED_FROM_ANNOTATION] = generated_from
     previous_owners = describe_owners(existing_resource_object)
     metadata["ownerReferences"] = merge_owner_references(
         metadata.get("ownerReferences") or [], owner_body
@@ -511,6 +550,16 @@ def create_or_replace_twingate_resource(
         message = (
             f"Adopted TwingateResource {resource_object_name} from previous "
             f"{previous_owners}"
+        )
+    elif ownership == ChildOwnership.ORPHANED:
+        logger.info(
+            "Adopted orphaned TwingateResource %s generated from %s",
+            resource_object_name,
+            generated_from,
+        )
+        message = (
+            f"Adopted orphaned TwingateResource {resource_object_name}, generated "
+            f"from {generated_from}"
         )
     else:
         message = f"Updated TwingateResource {resource_object_name}"

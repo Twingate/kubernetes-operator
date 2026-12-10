@@ -19,6 +19,7 @@ from app.handlers.handlers_ingresses import (
     twingate_ingress_annotation_removed,
     twingate_ingress_create,
 )
+from app.handlers.handlers_services import GENERATED_FROM_ANNOTATION
 
 EXPECTED_PROTOCOLS = {
     "allowIcmp": False,
@@ -243,6 +244,9 @@ class TestTwingateIngressCreate:
         self.call(example_ingress_body)
 
         expected = ingress_to_twingate_resource(example_ingress_body, "default")
+        expected["metadata"]["annotations"] = {
+            GENERATED_FROM_ANNOTATION: "Ingress.networking.k8s.io/my-ingress"
+        }
         kopf_adopt_mock.assert_called_once_with(expected)
         k8s_customobjects_client_mock.create_namespaced_custom_object.assert_called_once_with(
             "twingate.com", "v1beta", "default", "twingateresources", expected
@@ -282,6 +286,11 @@ class TestTwingateIngressCreate:
                 "metadata": {
                     "name": "my-ingress-ingress-resource",
                     "labels": {"env": "dev"},
+                    "annotations": {
+                        GENERATED_FROM_ANNOTATION: (
+                            "Ingress.networking.k8s.io/my-ingress"
+                        )
+                    },
                     "ownerReferences": [owner_ref(example_ingress_body)],
                 },
                 "spec": {
@@ -452,6 +461,54 @@ class TestIngressOwnership:
             "networking.k8s.io/v1"
         )
         assert replaced["spec"]["id"] == "1"
+
+    def test_create_adopts_orphan_generated_from_this_ingress(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+    ):
+        existing = self.existing(None)
+        existing["metadata"]["annotations"] = {
+            GENERATED_FROM_ANNOTATION: "Ingress.networking.k8s.io/my-ingress"
+        }
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            existing
+        )
+
+        self.create(example_ingress_body)
+
+        replaced = (
+            k8s_customobjects_client_mock.replace_namespaced_custom_object.call_args[0][
+                5
+            ]
+        )
+        assert replaced["metadata"]["ownerReferences"] == [
+            owner_ref(example_ingress_body)
+        ]
+        assert replaced["spec"]["id"] == "1"
+
+    def test_create_refuses_orphan_of_colliding_service(
+        self,
+        example_ingress_body,
+        kopf_info_mock,
+        kopf_adopt_mock,
+        k8s_customobjects_client_mock,
+    ):
+        # Service "my-ingress-ingress" generates the same name as Ingress "my-ingress".
+        existing = self.existing(None)
+        existing["metadata"]["annotations"] = {
+            GENERATED_FROM_ANNOTATION: "Service/my-ingress-ingress"
+        }
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            existing
+        )
+
+        with pytest.raises(kopf.TemporaryError, match="is not owned by Ingress"):
+            self.create(example_ingress_body)
+
+        k8s_customobjects_client_mock.replace_namespaced_custom_object.assert_not_called()
 
     def test_create_waits_for_terminating_resource(
         self,

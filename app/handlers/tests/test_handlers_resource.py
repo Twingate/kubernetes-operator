@@ -13,6 +13,7 @@ from app.handlers.handlers_resource import (
     twingate_resource_sync,
     twingate_resource_update,
 )
+from app.handlers.handlers_services import GENERATED_FROM_ANNOTATION
 from app.settings import TwingateOperatorSettings
 
 
@@ -238,6 +239,24 @@ class TestReleaseServiceOwnership:
         )
 
         assert patch_mock.meta == {"ownerReferences": [other_ref]}
+
+    def test_drops_the_generated_from_annotation(self, patch_mock):
+        # Otherwise a recreated Service could adopt it as orphaned.
+        _release_service_ownership(
+            {
+                "name": "gw-resource",
+                "ownerReferences": [SERVICE_OWNER_REF],
+                "annotations": {GENERATED_FROM_ANNOTATION: "Service/gw"},
+            },
+            KUBERNETES_SPEC,
+            patch_mock,
+            MagicMock(),
+        )
+
+        assert patch_mock.meta == {
+            "ownerReferences": [],
+            "annotations": {GENERATED_FROM_ANNOTATION: None},
+        }
 
     @pytest.mark.parametrize("owner_references", [[], None])
     def test_is_a_no_op_once_already_released(self, owner_references, patch_mock):

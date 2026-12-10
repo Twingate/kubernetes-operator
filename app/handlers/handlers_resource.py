@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from app.api import TwingateAPIClient
 from app.crds import ResourceSpec, ResourceType, TwingateGatewayCRD
 from app.handlers.base import fail, success
+from app.handlers.handlers_services import GENERATED_FROM_ANNOTATION
 from app.utils_k8s import k8s_get_twingate_custom_object
 
 
@@ -86,6 +87,11 @@ def _release_service_ownership(meta, spec, patch, logger):
 
     logger.info("Releasing Service ownership of Resource %s", meta.get("name"))
     patch.meta["ownerReferences"] = remaining
+    # Drop the generated-from record too. Otherwise a Service of the same name could
+    # adopt the released Resource as orphaned, then delete it to change its type
+    # while the chart still declares it.
+    if GENERATED_FROM_ANNOTATION in (meta.get("annotations") or {}):
+        patch.meta["annotations"] = {GENERATED_FROM_ANNOTATION: None}
 
 
 def _parse_resource_spec(spec) -> ResourceSpec:

@@ -9,10 +9,14 @@ explanation. A child that is being deleted is waited out and then recreated.
 Cases:
 
 - ``test_service_and_ingress_children_do_not_collide``: Service ``<n>-ingress`` and
-  Ingress ``<n>`` both map to ``<n>-ingress-resource``. The Service creates it; the
-  Ingress refuses to touch it; removing the Ingress annotation doesn't delete it.
+  Ingress ``<n>`` both map to ``<n>-ingress-resource``. The Service creates it, and
+  the Ingress refuses to touch it.
 - ``test_existing_resource_not_taken_over``: a hand-made TwingateResource with a
-  child's name is not modified by a Service/Ingress, nor deleted on annotation removal.
+  child's name is not modified by a Service/Ingress.
+- ``test_annotation_removal_keeps_resource_it_does_not_own``: a Service/Ingress
+  creates its child, which then loses its owner reference or gets another owner.
+  Removing the annotation runs the annotation-removed handler, which leaves the
+  child alone and says so in an event.
 - ``test_service_recreated_while_resource_terminating``: a test finalizer holds the old
   child in Terminating; the recreated Service waits, then creates a new child it owns.
 - ``test_service_force_replaced_keeps_resource``: ``kubectl replace --force`` on the
@@ -27,6 +31,7 @@ import orjson as json
 import pytest
 
 from tests_integration.utils import (
+    WAIT_OBJECT_TIMEOUT,
     kubectl,
     kubectl_create,
     kubectl_create_ingress_with_load_balancer,
@@ -39,6 +44,7 @@ from tests_integration.utils import (
 )
 
 ENABLED_ANNOTATION = "resource.twingate.com"
+LAST_HANDLED_ANNOTATION = "twingate.com/last-handled-configuration"
 HOLD_FINALIZER = "test.twingate.com/hold"
 
 # No IngressClass by this name exists, so no ingress controller touches the Ingress.
@@ -76,6 +82,12 @@ def ingress_manifest(name: str) -> str:
                 "defaultBackend": {"service": {"name": name, "port": {"number": 80}}},
             },
         }
+    ).decode()
+
+
+def configmap_manifest(name: str) -> str:
+    return json.dumps(
+        {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name}}
     ).decode()
 
 
@@ -134,6 +146,44 @@ def release_hold(resource_name: str) -> None:
     )
 
 
+def wait_handled_with_annotation(kind: str, name: str) -> dict:
+    """Wait until Kopf has finished handling ``kind/name`` with the annotation on.
+
+    The annotation-removed handlers only run when the configuration Kopf last
+    handled had ``resource.twingate.com: "true"``. Removing the annotation before
+    then runs no handler at all, so nothing would be tested.
+    """
+
+    def _handled(obj: dict) -> bool:
+        essence = obj["metadata"].get("annotations", {}).get(LAST_HANDLED_ANNOTATION)
+        if not essence:
+            return False
+        annotations = json.loads(essence).get("metadata", {}).get("annotations", {})
+        return annotations.get(ENABLED_ANNOTATION) == "true"
+
+    return kubectl_wait_object(
+        kind, name, _handled, description="a handled configuration with the annotation"
+    )
+
+
+def wait_event(kind: str, name: str, message_prefix: str) -> dict:
+    """Wait for an event on ``kind/name`` whose message starts with the prefix."""
+
+    def _find() -> dict | None:
+        result = kubectl(
+            "get events -o json --field-selector "
+            f"involvedObject.kind={kind},involvedObject.name={name}"
+        )
+        for event in json.loads(result.stdout)["items"]:
+            if (event.get("message") or "").startswith(message_prefix):
+                return event
+        return None
+
+    return poll_until(
+        _find, timeout=WAIT_OBJECT_TIMEOUT, description=f"event {message_prefix!r}"
+    )
+
+
 def remove_annotation(kind: str, name: str) -> None:
     kubectl_patch(
         f"{kind}/{name}",
@@ -184,10 +234,6 @@ def test_service_and_ingress_children_do_not_collide(run_kopf, random_name_gener
                 "twingate_ingress_create",
                 "is not owned by Ingress",
             )
-            assert_unchanged_for("twingateresource", resource_name, tgr, seconds=10)
-
-            # Removing the Ingress annotation must not delete the Service's child.
-            remove_annotation("ingress", ingress_name)
             assert_unchanged_for("twingateresource", resource_name, tgr, seconds=10)
 
             # The Service still manages it.
@@ -241,11 +287,75 @@ def test_existing_resource_not_taken_over(run_kopf, random_name_generator, owner
                 f"is not owned by {expected_kind}",
             )
             assert_unchanged_for("twingateresource", resource_name, tgr, seconds=10)
+        finally:
+            kubectl(f"delete {owner_kind} {owner_name} --ignore-not-found")
 
+    assert runner.exception is None
+    assert runner.exit_code == 0
+
+
+@pytest.mark.parametrize("new_owner", ["none", "configmap"])
+@pytest.mark.parametrize("owner_kind", ["service", "ingress"])
+def test_annotation_removal_keeps_resource_it_does_not_own(
+    run_kopf, random_name_generator, owner_kind, new_owner
+):
+    owner_name = random_name_generator("test-own")
+    configmap_name = f"{owner_name}-owner"
+    if owner_kind == "service":
+        resource_name = f"{owner_name}-resource"
+        expected_kind = "Service"
+    else:
+        resource_name = f"{owner_name}-ingress-resource"
+        expected_kind = "Ingress"
+
+    with run_kopf(
+        enable_connector_reconciler=False, enable_group_reconciler=False
+    ) as runner:
+        try:
+            if owner_kind == "ingress":
+                kubectl_create_ingress_with_load_balancer(
+                    ingress_manifest(owner_name),
+                    {"hostname": f"{owner_name}.example.com"},
+                )
+            else:
+                kubectl_create(service_manifest(owner_name))
+            kubectl_wait_object_handler_success(
+                "twingateresource", resource_name, "twingate_resource_create"
+            )
+            wait_handled_with_annotation(owner_kind, owner_name)
+
+            # The child stops being this owner's: its owner reference is removed,
+            # or replaced with another object's.
+            refs = []
+            if new_owner == "configmap":
+                kubectl_create(configmap_manifest(configmap_name))
+                configmap = kubectl_get("configmap", configmap_name)
+                refs = [
+                    {
+                        "apiVersion": "v1",
+                        "kind": "ConfigMap",
+                        "name": configmap_name,
+                        "uid": configmap["metadata"]["uid"],
+                    }
+                ]
+            kubectl_patch(
+                f"twingateresource/{resource_name}",
+                {"metadata": {"ownerReferences": refs}},
+            )
+            tgr = kubectl_get("twingateresource", resource_name)
+
+            # The annotation-removed handler runs, and leaves the child alone.
             remove_annotation(owner_kind, owner_name)
+            wait_event(
+                expected_kind,
+                owner_name,
+                f"Not deleting TwingateResource {resource_name}",
+            )
             assert_unchanged_for("twingateresource", resource_name, tgr, seconds=10)
         finally:
             kubectl(f"delete {owner_kind} {owner_name} --ignore-not-found")
+            # Garbage collection then deletes the child it owns.
+            kubectl(f"delete configmap {configmap_name} --ignore-not-found")
 
     assert runner.exception is None
     assert runner.exit_code == 0

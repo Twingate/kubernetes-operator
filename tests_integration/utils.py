@@ -152,6 +152,31 @@ def kubectl_patch(
     )
 
 
+def kubectl_create_ingress_with_load_balancer(
+    manifest: str, *lb_entries: dict[str, str]
+) -> subprocess.CompletedProcess:
+    """Create an annotated Ingress whose load balancer address is already set.
+
+    Status can't be written on create, and the operator retries an Ingress without
+    a load balancer address only every 30s. So create it with the
+    ``resource.twingate.com`` annotation set to ``"false"``, write
+    ``status.loadBalancer`` as an ingress controller would, then enable it.
+    """
+    obj = json.loads(manifest)
+    name = obj["metadata"]["name"]
+    obj["metadata"].setdefault("annotations", {})["resource.twingate.com"] = "false"
+    kubectl_create(json.dumps(obj).decode())
+    kubectl_patch(
+        f"ingress/{name}",
+        {"status": {"loadBalancer": {"ingress": list(lb_entries)}}},
+        subresource="status",
+    )
+    return kubectl_patch(
+        f"ingress/{name}",
+        {"metadata": {"annotations": {"resource.twingate.com": "true"}}},
+    )
+
+
 # kubectl errors that waiting will not fix. Polling through them would only turn
 # a clear failure into a timeout minutes later.
 _NON_TRANSIENT_KUBECTL_ERRORS = (b"(Forbidden)", b"doesn't have a resource type")

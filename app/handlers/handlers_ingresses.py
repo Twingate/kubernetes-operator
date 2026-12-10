@@ -15,7 +15,6 @@ from app.handlers.handlers_services import (
 
 INGRESS_RESOURCE = ("networking.k8s.io", "v1", "ingresses")
 ENABLED_ANNOTATION = "resource.twingate.com"
-ADDRESS_ANNOTATION = "resource.twingate.com/address"
 
 # Ingresses serve HTTP and HTTPS, so the generated Network resource opens both.
 INGRESS_TCP_PORTS = (80, 443)
@@ -68,14 +67,23 @@ def ingress_to_twingate_resource(ingress_body: Body, namespace: str) -> dict:
     ingress_name = ingress_body.meta.name
     resource_object_name = ingress_twingate_resource_name(ingress_name)
 
-    address = meta.annotations.get(ADDRESS_ANNOTATION) or (
-        ingress_load_balancer_address(ingress_body)
-    )
+    # Checked before the address, so a misconfigured Ingress fails right away
+    # instead of waiting for a load balancer first.
+    resource_type = meta.annotations.get("resource.twingate.com/type") or None
+    if resource_type not in (None, ResourceType.NETWORK):
+        raise kopf.PermanentError(
+            f"Unsupported resource type {resource_type!r} for an Ingress; must be "
+            f"{ResourceType.NETWORK.value!r}."
+        )
+
+    # The address always comes from the load balancer. There's deliberately no
+    # annotation to override it: anyone who can edit an Ingress could then point
+    # a Twingate Resource at any host or CIDR.
+    address = ingress_load_balancer_address(ingress_body)
     if not address:
         raise kopf.TemporaryError(
             f"Ingress '{ingress_name}' in namespace '{namespace}' has no load "
-            f"balancer address yet; set the {ADDRESS_ANNOTATION} annotation to "
-            "use a different address.",
+            "balancer address yet.",
             delay=30,
         )
 
@@ -95,13 +103,6 @@ def ingress_to_twingate_resource(ingress_body: Body, namespace: str) -> dict:
     for key, convert_f in ALLOWED_EXTRA_ANNOTATIONS:
         if value := meta.annotations.get(f"resource.twingate.com/{key}"):
             result["spec"][key] = convert_f(value)
-
-    resource_type = result["spec"].get("type")
-    if resource_type not in (None, ResourceType.NETWORK):
-        raise kopf.PermanentError(
-            f"Unsupported resource type {resource_type!r} for an Ingress; must be "
-            f"{ResourceType.NETWORK.value!r}."
-        )
 
     result["spec"]["protocols"] = {
         "allowIcmp": False,

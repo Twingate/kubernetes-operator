@@ -9,8 +9,6 @@ metadata:
   name: my-ingress
   annotations:
     resource.twingate.com: "true"
-    # Optional. Use this address instead of the load balancer's.
-    # resource.twingate.com/address: "internal-lb.example.com"
     # Optional. Same as for Services: name, alias, isBrowserShortcutEnabled,
     # securityPolicyId, isVisible and syncLabels.
     resource.twingate.com/alias: "app.example.com"

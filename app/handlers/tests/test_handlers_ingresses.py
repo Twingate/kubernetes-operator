@@ -162,26 +162,30 @@ class TestIngressToTwingateResource:
         assert spec["isVisible"] is False
         assert spec["type"] == "Network"
 
-    def test_address_annotation_overrides_load_balancer(self, example_ingress_body):
+    def test_address_annotation_is_ignored(self, example_ingress_body):
+        # Editing an Ingress must not let anyone point the Resource elsewhere.
         body = make_ingress_body(
             example_ingress_body,
-            annotations={"resource.twingate.com/address": "custom.example.com"},
+            annotations={"resource.twingate.com/address": "10.0.0.0/8"},
         )
 
         spec = ingress_to_twingate_resource(body, "default")["spec"]
 
-        assert spec["address"] == "custom.example.com"
+        assert spec["address"] == (
+            "k8s-default-myingres-123.us-east-1.elb.amazonaws.com"
+        )
 
-    def test_address_annotation_used_without_load_balancer(self, example_ingress_body):
+    def test_address_annotation_does_not_replace_load_balancer(
+        self, example_ingress_body
+    ):
         body = make_ingress_body(
             example_ingress_body,
             annotations={"resource.twingate.com/address": "custom.example.com"},
             status={},
         )
 
-        spec = ingress_to_twingate_resource(body, "default")["spec"]
-
-        assert spec["address"] == "custom.example.com"
+        with pytest.raises(kopf.TemporaryError, match="no load balancer address"):
+            ingress_to_twingate_resource(body, "default")
 
     def test_load_balancer_not_ready_raises_temporary_error(self, example_ingress_body):
         body = make_ingress_body(example_ingress_body, status={})
@@ -198,6 +202,27 @@ class TestIngressToTwingateResource:
 
         with pytest.raises(kopf.PermanentError, match="Unsupported resource type"):
             ingress_to_twingate_resource(body, "default")
+
+    def test_unsupported_resource_type_fails_without_load_balancer(
+        self, example_ingress_body
+    ):
+        body = make_ingress_body(
+            example_ingress_body,
+            annotations={"resource.twingate.com/type": "WebApp"},
+            status={},
+        )
+
+        with pytest.raises(kopf.PermanentError, match="Unsupported resource type"):
+            ingress_to_twingate_resource(body, "default")
+
+    def test_empty_resource_type_means_network(self, example_ingress_body):
+        body = make_ingress_body(
+            example_ingress_body, annotations={"resource.twingate.com/type": ""}
+        )
+
+        spec = ingress_to_twingate_resource(body, "default")["spec"]
+
+        assert "type" not in spec
 
 
 class TestTwingateIngressCreate:

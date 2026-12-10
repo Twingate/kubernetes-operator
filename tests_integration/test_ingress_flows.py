@@ -4,12 +4,14 @@ Plan
 ----
 An Ingress annotated ``resource.twingate.com: "true"`` gets a child TwingateResource
 ``<ingress>-ingress-resource``, owned by the Ingress, whose ``spec.address`` is the
-Ingress's load balancer (``status.loadBalancer.ingress[0].hostname``, else ``.ip``)
-or the ``resource.twingate.com/address`` annotation.
+Ingress's load balancer (``status.loadBalancer.ingress[0].hostname``, else ``.ip``).
+There's no annotation to override the address.
 
 No ingress controller runs in the test cluster, so each test plays its part: it
 writes ``status.loadBalancer`` through the status subresource
-(``kubectl_patch(..., subresource="status")``). The Ingresses use an IngressClass
+(``kubectl_patch(..., subresource="status")``). Tests that don't exercise the
+missing-address retry create the Ingress with the status already set
+(``kubectl_create_ingress_with_load_balancer``), to skip the 30s retry delay. The Ingresses use an IngressClass
 that does not exist, so a controller that does happen to run leaves them alone.
 
 Kopf signals the tests wait on, instead of sleeping:
@@ -30,12 +32,11 @@ Cases:
   the child, which removes the backend Resource.
 - ``test_ingress_flows_ip_fallback``: an LB status with only an ``ip`` uses the ip;
   adding a hostname to that entry switches the address to the hostname.
-- ``test_ingress_flows_address_annotation``: the address annotation creates the
-  child without any LB status, and still wins after an LB hostname appears.
 - ``test_ingress_flows_annotation_disabled``: removing the ``resource.twingate.com``
   annotation, or setting it to ``"false"``, deletes the child but not the Ingress.
 - ``test_ingress_flows_unsupported_type``: ``resource.twingate.com/type: WebApp``
-  fails the handler permanently and creates no child.
+  fails the handler permanently, even before a load balancer address exists, and
+  creates no child.
 
 ``run_kopf`` cleans up the Twingate CRs; each test deletes its own Ingress.
 """
@@ -54,6 +55,7 @@ from tests_integration.utils import (
     assert_log_message_contains,
     kubectl,
     kubectl_create,
+    kubectl_create_ingress_with_load_balancer,
     kubectl_delete_wait,
     kubectl_get,
     kubectl_patch,
@@ -64,7 +66,6 @@ from tests_integration.utils import (
 )
 
 ENABLED_ANNOTATION = "resource.twingate.com"
-ADDRESS_ANNOTATION = "resource.twingate.com/address"
 CREATE_PROGRESS_ANNOTATION = "twingate.com/twingate_ingress_create"
 LAST_HANDLED_ANNOTATION = "twingate.com/last-handled-configuration"
 
@@ -310,54 +311,6 @@ def test_ingress_flows_ip_fallback(run_kopf, random_name_generator):
     assert runner.exit_code == 0
 
 
-def test_ingress_flows_address_annotation(run_kopf, random_name_generator):
-    ingress_name = random_name_generator("test-ing")
-    resource_name = f"{ingress_name}-ingress-resource"
-    address = f"{ingress_name}.internal.example.com"
-    lb_hostname = f"{ingress_name}.lb.example.com"
-
-    with run_kopf(
-        enable_connector_reconciler=False, enable_group_reconciler=False
-    ) as runner:
-        try:
-            # (d) The address annotation stands in for a load balancer that has not
-            # published an address, so the child is created straight away.
-            kubectl_create(
-                ingress_manifest(
-                    ingress_name, annotations={ADDRESS_ANNOTATION: address}
-                )
-            )
-            tgr = kubectl_wait_object_handler_success(
-                "twingateresource", resource_name, "twingate_resource_create"
-            )
-            assert tgr["spec"]["address"] == address
-            assert tgr["spec"]["protocols"] == INGRESS_PROTOCOLS
-
-            # Once the load balancer does publish a hostname, the annotation still
-            # wins. Wait for Kopf to finish handling that change before checking.
-            set_load_balancer(ingress_name, {"hostname": lb_hostname})
-            wait_ingress_handled(
-                ingress_name,
-                lambda essence: (
-                    handled_load_balancer(essence)
-                    == {"ingress": [{"hostname": lb_hostname}]}
-                ),
-                description="the load balancer hostname change to be handled",
-            )
-            tgr = kubectl_get("twingateresource", resource_name)
-            assert tgr["spec"]["address"] == address
-
-            kubectl_delete_wait("ingress", ingress_name)
-            kubectl_delete_wait(
-                "twingateresource", resource_name, perform_deletion=False
-            )
-        finally:
-            kubectl(f"delete ingress {ingress_name} --ignore-not-found")
-
-    assert runner.exception is None
-    assert runner.exit_code == 0
-
-
 @pytest.mark.parametrize(
     "annotation_patch",
     [
@@ -387,12 +340,9 @@ def test_ingress_flows_annotation_disabled(
         enable_connector_reconciler=False, enable_group_reconciler=False
     ) as runner:
         try:
-            # The address annotation skips the 30s wait for a load balancer.
-            kubectl_create(
-                ingress_manifest(
-                    ingress_name,
-                    annotations={ADDRESS_ANNOTATION: f"{ingress_name}.example.com"},
-                )
+            kubectl_create_ingress_with_load_balancer(
+                ingress_manifest(ingress_name),
+                {"hostname": f"{ingress_name}.example.com"},
             )
             kubectl_wait_object_handler_success(
                 "twingateresource", resource_name, "twingate_resource_create"
@@ -421,14 +371,11 @@ def test_ingress_flows_unsupported_type(run_kopf, random_name_generator):
         enable_connector_reconciler=False, enable_group_reconciler=False
     ) as runner:
         try:
-            # An address is set so the only thing wrong is the type.
+            # No load balancer address: the type is checked first, so the handler
+            # doesn't wait for one.
             kubectl_create(
                 ingress_manifest(
-                    ingress_name,
-                    annotations={
-                        ADDRESS_ANNOTATION: f"{ingress_name}.example.com",
-                        "resource.twingate.com/type": "WebApp",
-                    },
+                    ingress_name, annotations={"resource.twingate.com/type": "WebApp"}
                 )
             )
 

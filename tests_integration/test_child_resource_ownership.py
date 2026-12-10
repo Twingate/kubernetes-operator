@@ -29,6 +29,7 @@ import pytest
 from tests_integration.utils import (
     kubectl,
     kubectl_create,
+    kubectl_create_ingress_with_load_balancer,
     kubectl_delete_wait,
     kubectl_get,
     kubectl_patch,
@@ -38,7 +39,6 @@ from tests_integration.utils import (
 )
 
 ENABLED_ANNOTATION = "resource.twingate.com"
-ADDRESS_ANNOTATION = "resource.twingate.com/address"
 HOLD_FINALIZER = "test.twingate.com/hold"
 
 # No IngressClass by this name exists, so no ingress controller touches the Ingress.
@@ -69,11 +69,7 @@ def ingress_manifest(name: str) -> str:
             "kind": "Ingress",
             "metadata": {
                 "name": name,
-                "annotations": {
-                    ENABLED_ANNOTATION: "true",
-                    # Skips waiting for a load balancer, which nothing provides here.
-                    ADDRESS_ANNOTATION: f"{name}.example.com",
-                },
+                "annotations": {ENABLED_ANNOTATION: "true"},
             },
             "spec": {
                 "ingressClassName": NO_CONTROLLER_INGRESS_CLASS,
@@ -152,7 +148,10 @@ def test_service_and_ingress_children_do_not_collide(run_kopf, random_name_gener
             ]
 
             # The Ingress finds a child it doesn't own and leaves it alone.
-            kubectl_create(ingress_manifest(ingress_name))
+            kubectl_create_ingress_with_load_balancer(
+                ingress_manifest(ingress_name),
+                {"hostname": f"{ingress_name}.example.com"},
+            )
             wait_progress_message(
                 "ingress",
                 ingress_name,
@@ -203,7 +202,12 @@ def test_existing_resource_not_taken_over(run_kopf, random_name_generator, owner
                 "twingateresource", resource_name, "twingate_resource_create"
             )
 
-            kubectl_create(owner_manifest)
+            if owner_kind == "ingress":
+                kubectl_create_ingress_with_load_balancer(
+                    owner_manifest, {"hostname": f"{owner_name}.example.com"}
+                )
+            else:
+                kubectl_create(owner_manifest)
             wait_progress_message(
                 owner_kind,
                 owner_name,

@@ -108,6 +108,32 @@ def wait_progress_message(kind: str, name: str, handler: str, text: str) -> dict
     )
 
 
+def release_hold(resource_name: str) -> None:
+    """Remove the test's finalizer from a TwingateResource, if it has it.
+
+    Only ``HOLD_FINALIZER`` is removed: dropping the operator's own finalizer would
+    let the object go without its delete handler, leaking the backend Resource.
+    """
+    try:
+        tgr = kubectl_get("twingateresource", resource_name)
+    except subprocess.CalledProcessError:
+        return  # already gone
+    finalizers = tgr["metadata"].get("finalizers", [])
+    if HOLD_FINALIZER not in finalizers:
+        return
+    path = f"/metadata/finalizers/{finalizers.index(HOLD_FINALIZER)}"
+    # "test" makes the patch fail, not remove another finalizer, if the list
+    # changed since the read.
+    kubectl_patch(
+        f"twingateresource/{resource_name}",
+        [
+            {"op": "test", "path": path, "value": HOLD_FINALIZER},
+            {"op": "remove", "path": path},
+        ],
+        "json",
+    )
+
+
 def remove_annotation(kind: str, name: str) -> None:
     kubectl_patch(
         f"{kind}/{name}",
@@ -270,10 +296,7 @@ def test_service_recreated_while_resource_terminating(run_kopf, random_name_gene
                 "service", service_name, "twingate_service_create", "is being deleted"
             )
 
-            kubectl_patch(
-                f"twingateresource/{resource_name}",
-                {"metadata": {"finalizers": None}},
-            )
+            release_hold(resource_name)
 
             def _recreated() -> dict | None:
                 try:
@@ -295,11 +318,9 @@ def test_service_recreated_while_resource_terminating(run_kopf, random_name_gene
             assert new_tgr["spec"]["id"] != old_id
         finally:
             # Never leave the test finalizer behind, or the object never goes away.
-            with contextlib.suppress(subprocess.CalledProcessError):  # already gone
-                kubectl_patch(
-                    f"twingateresource/{resource_name}",
-                    {"metadata": {"finalizers": None}},
-                )
+            # The object can change or vanish between the read and the patch.
+            with contextlib.suppress(subprocess.CalledProcessError):
+                release_hold(resource_name)
             kubectl(f"delete service {service_name} --ignore-not-found")
 
     assert runner.exception is None

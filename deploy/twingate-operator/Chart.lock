@@ -1,6 +1,6 @@
 dependencies:
 - name: gateway
   repository: oci://ghcr.io/twingate/helmcharts
-  version: 2.1.0
-digest: sha256:92f4c75bd08d7351e2cf98f19c665a64b77be2b3ff0e557da631dc9ca61a70b5
-generated: "2026-11-18T01:07:14.985076112Z"
+  version: 2.2.0-dev-b071343-20261207045510
+digest: sha256:62406db8746fb4f8171c25d347b95e967004bbb00275ac5e9d2fab5b1ef256e8
+generated: "2026-12-14T13:03:48.581301076Z"

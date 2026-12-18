@@ -160,7 +160,10 @@ def twingate_ingress_create(
     runtime=dt.timedelta(0),
     **_,
 ):
-    logger.info("twingate_ingress_create: %s", body)
+    # Not the body: it carries every annotation (including other controllers'
+    # config) and this runs every 30s while the Ingress has no address. Kopf's
+    # logger already names the Ingress.
+    logger.info("twingate_ingress_create (%s)", reason.value)
 
     kapi = kubernetes.client.CustomObjectsApi()
     try:
@@ -223,7 +226,7 @@ def delete_child_without_address(
     old="true",
 )
 def twingate_ingress_annotation_removed(body, spec, namespace, meta, logger, **_):
-    logger.info("twingate_ingress_annotation_removed: %s", spec)
+    logger.info("twingate_ingress_annotation_removed")
 
     resource_object_name = ingress_twingate_resource_name(body.meta.name)
 

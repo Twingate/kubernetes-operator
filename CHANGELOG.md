@@ -1,6 +1,103 @@
 # CHANGELOG
 
 
+## v3.2.0 (2026-12-18)
+
+### Bug Fixes
+
+- Reject an empty `alias` on `TwingateResource`
+  ([#1252](https://github.com/Twingate/kubernetes-operator/pull/1252),
+  [`7f8dac8`](https://github.com/Twingate/kubernetes-operator/commit/7f8dac85f50986a528f416908b4167db33af3f38))
+
+### Chores
+
+- Bump amannn/action-semantic-pull-request from 6.1.2 to 6.1.3
+  ([#1256](https://github.com/Twingate/kubernetes-operator/pull/1256),
+  [`04b978e`](https://github.com/Twingate/kubernetes-operator/commit/04b978ed58b10f51ba165666997f16fb0fb9162c))
+
+- Bump amannn/action-semantic-pull-request from 6.1.3 to 6.1.4
+  ([#1259](https://github.com/Twingate/kubernetes-operator/pull/1259),
+  [`ef2b1f5`](https://github.com/Twingate/kubernetes-operator/commit/ef2b1f5d7a0b0cd15b8653f44c871cfa039ddff3))
+
+- Bump crazy-max/ghaction-github-runtime from 4.0.0 to 4.1.0
+  ([#1270](https://github.com/Twingate/kubernetes-operator/pull/1270),
+  [`bee747b`](https://github.com/Twingate/kubernetes-operator/commit/bee747ba725c79431192021e34a4e3bae3fe1d03))
+
+- Bump cryptography from 50.0.2 to 51.0.1
+  ([#1264](https://github.com/Twingate/kubernetes-operator/pull/1264),
+  [`7892724`](https://github.com/Twingate/kubernetes-operator/commit/7892724c4c3309018a91592f8e67ee145bb8bd5e))
+
+- Bump danger/danger-js from 14.1.0 to 14.2.0
+  ([#1263](https://github.com/Twingate/kubernetes-operator/pull/1263),
+  [`642ebd1`](https://github.com/Twingate/kubernetes-operator/commit/642ebd186602c4b81ab1698acbed1d7ecd057043))
+
+- Bump filelock from 4.2.1 to 4.3.0
+  ([#1262](https://github.com/Twingate/kubernetes-operator/pull/1262),
+  [`ba5f3d9`](https://github.com/Twingate/kubernetes-operator/commit/ba5f3d9d8d1444157217d21601b45af143c335cd))
+
+- Bump gateway from 2.1.0 to 3.0.0 in /deploy/twingate-operator
+  ([#1274](https://github.com/Twingate/kubernetes-operator/pull/1274),
+  [`83db719`](https://github.com/Twingate/kubernetes-operator/commit/83db719c155a306aa5993b655a983722fc4d314d))
+
+- Bump https://github.com/igorshubovych/markdownlint-cli from v0.50.0 to 0.50.1
+  ([#1258](https://github.com/Twingate/kubernetes-operator/pull/1258),
+  [`95e2c64`](https://github.com/Twingate/kubernetes-operator/commit/95e2c64319531c7a1c5d5a9d93613c55e4d72d8c))
+
+- Bump https://github.com/koalaman/shellcheck-precommit from v0.11.0 to 0.12.0
+  ([#1267](https://github.com/Twingate/kubernetes-operator/pull/1267),
+  [`9dd439c`](https://github.com/Twingate/kubernetes-operator/commit/9dd439cb1e2732281e7bd1c7c4133f6d51c68785))
+
+- Bump kubernetes from 37.0.2 to 37.0.3
+  ([#1255](https://github.com/Twingate/kubernetes-operator/pull/1255),
+  [`ee4c804`](https://github.com/Twingate/kubernetes-operator/commit/ee4c804bd1e18cd6663d7cee8a61400c7a37912a))
+
+- Bump pydantic from 2.14.3 to 2.14.4
+  ([#1254](https://github.com/Twingate/kubernetes-operator/pull/1254),
+  [`39474fe`](https://github.com/Twingate/kubernetes-operator/commit/39474fe6e94df1d733b99ccd4d337e7a5939c3ed))
+
+- Bump pydantic-settings from 2.16.3 to 2.16.4
+  ([#1265](https://github.com/Twingate/kubernetes-operator/pull/1265),
+  [`8fc613f`](https://github.com/Twingate/kubernetes-operator/commit/8fc613fe475f3812d031463461f52561ee47fd6d))
+
+- Bump ruff from 0.17.6 to 0.17.7 in the dev-dependencies group
+  ([#1272](https://github.com/Twingate/kubernetes-operator/pull/1272),
+  [`2f24d87`](https://github.com/Twingate/kubernetes-operator/commit/2f24d878e59346169261f984938272bf5f9957c0))
+
+- Bump syrupy from 7.0.1 to 7.0.2 in the dev-dependencies group
+  ([#1251](https://github.com/Twingate/kubernetes-operator/pull/1251),
+  [`c40e60e`](https://github.com/Twingate/kubernetes-operator/commit/c40e60e5b6eccd0688b3f94b611a57623ba13528))
+
+- Bump syrupy from 7.0.3 to 7.0.4 in the dev-dependencies group
+  ([#1271](https://github.com/Twingate/kubernetes-operator/pull/1271),
+  [`6ec30a5`](https://github.com/Twingate/kubernetes-operator/commit/6ec30a5b035277401f45fa02c1cc2b5c4d7830e0))
+
+- Bump the dev-dependencies group with 2 updates
+  ([#1253](https://github.com/Twingate/kubernetes-operator/pull/1253),
+  [`b42a5fe`](https://github.com/Twingate/kubernetes-operator/commit/b42a5fe8918d85315294f444544a2007d468ce17))
+
+- Bump the dev-dependencies group with 3 updates
+  ([#1257](https://github.com/Twingate/kubernetes-operator/pull/1257),
+  [`290758e`](https://github.com/Twingate/kubernetes-operator/commit/290758eec4671440a4b5bb4e96c2133f73ba9110))
+
+- Bump types-pyyaml from 6.0.12.20261122 to 6.0.12.20261206 in the dev-dependencies group
+  ([#1269](https://github.com/Twingate/kubernetes-operator/pull/1269),
+  [`3b5938e`](https://github.com/Twingate/kubernetes-operator/commit/3b5938ea3c823ec7a3be07f88dddf2e2a2aaf23e))
+
+- Revert "feat: Add `PostgreSQL` resource type support (#1248)"
+  ([#1260](https://github.com/Twingate/kubernetes-operator/pull/1260),
+  [`a3a9c2f`](https://github.com/Twingate/kubernetes-operator/commit/a3a9c2ffade53748d7a7f7fc23a0c884676c2bc2))
+
+### Features
+
+- Add `PostgreSQL` resource type support
+  ([#1261](https://github.com/Twingate/kubernetes-operator/pull/1261),
+  [`100579a`](https://github.com/Twingate/kubernetes-operator/commit/100579ac06dd373a61aca15179bef98cfd0f5632))
+
+- Add `PostgreSQL` resource type support
+  ([#1248](https://github.com/Twingate/kubernetes-operator/pull/1248),
+  [`d42089b`](https://github.com/Twingate/kubernetes-operator/commit/d42089bb661260b8148fdecd201884d61c90e524))
+
+
 ## v3.1.0 (2026-11-18)
 
 ### Chores

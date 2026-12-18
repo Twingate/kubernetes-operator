@@ -183,7 +183,7 @@ def test_ingress_flows(run_kopf, random_name_generator):
                 "ingress",
                 ingress_name,
                 lambda o: (
-                    "has no load balancer address yet"
+                    "has no load balancer address"
                     in o["metadata"]
                     .get("annotations", {})
                     .get(CREATE_PROGRESS_ANNOTATION, "")

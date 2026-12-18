@@ -1,3 +1,4 @@
+import datetime as dt
 import logging
 import re
 from typing import Any, ClassVar, cast
@@ -13,6 +14,8 @@ from kopf._core.intents import causes, registries
 from kopf._core.intents.causes import Reason
 
 from app.handlers.handlers_ingresses import (
+    NO_ADDRESS_GRACE_PERIOD,
+    NoLoadBalancerAddressError,
     ingress_load_balancer_address,
     ingress_to_twingate_resource,
     ingress_twingate_resource_name,
@@ -333,6 +336,139 @@ class TestTwingateIngressCreate:
 
         k8s_customobjects_client_mock.create_namespaced_custom_object.assert_not_called()
         k8s_customobjects_client_mock.replace_namespaced_custom_object.assert_not_called()
+
+
+class TestIngressLosesLoadBalancerAddress:
+    """An Ingress whose address goes away loses its child after a grace period."""
+
+    def call(self, body, runtime):
+        twingate_ingress_create(
+            body,
+            body.spec,
+            "default",
+            body.metadata,
+            MagicMock(),
+            Reason.UPDATE,
+            runtime=runtime,
+        )
+
+    def child(self, refs, **metadata):
+        return {
+            "metadata": {
+                "name": "my-ingress-ingress-resource",
+                "uid": "tr-uid",
+                "ownerReferences": refs,
+                **metadata,
+            },
+            "spec": {
+                "id": "1",
+                "name": "my-ingress-ingress-resource",
+                "address": "34.1.2.3",
+            },
+        }
+
+    @pytest.fixture
+    def no_address_body(self, example_ingress_body):
+        return make_ingress_body(example_ingress_body, status={})
+
+    def test_keeps_child_during_grace_period(
+        self, no_address_body, kopf_info_mock, k8s_customobjects_client_mock
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            self.child([owner_ref(no_address_body)])
+        )
+
+        with pytest.raises(NoLoadBalancerAddressError) as exc_info:
+            self.call(
+                no_address_body, NO_ADDRESS_GRACE_PERIOD - dt.timedelta(seconds=1)
+            )
+
+        assert exc_info.value.delay == 30
+        k8s_customobjects_client_mock.get_namespaced_custom_object.assert_not_called()
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
+        kopf_info_mock.assert_not_called()
+
+    @pytest.mark.parametrize("stale", [False, True], ids=["owned", "stale"])
+    def test_deletes_child_after_grace_period(
+        self, no_address_body, kopf_info_mock, k8s_customobjects_client_mock, stale
+    ):
+        ref = owner_ref(no_address_body)
+        if stale:
+            ref["uid"] = "previous-uid"
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            self.child([ref])
+        )
+
+        with pytest.raises(NoLoadBalancerAddressError):
+            self.call(no_address_body, NO_ADDRESS_GRACE_PERIOD)
+
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_called_once_with(
+            "twingate.com",
+            "v1beta",
+            "default",
+            "twingateresources",
+            "my-ingress-ingress-resource",
+            body=kubernetes.client.V1DeleteOptions(
+                preconditions=kubernetes.client.V1Preconditions(uid="tr-uid")
+            ),
+        )
+        kopf_info_mock.assert_called_once()
+        assert kopf_info_mock.call_args.kwargs["message"].startswith(
+            "Deleted TwingateResource my-ingress-ingress-resource: Ingress has had "
+            "no load balancer address"
+        )
+        k8s_customobjects_client_mock.create_namespaced_custom_object.assert_not_called()
+        k8s_customobjects_client_mock.replace_namespaced_custom_object.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "refs",
+        [
+            pytest.param(
+                [{**SERVICE_OWNER_REF, "name": "my-ingress-ingress"}],
+                id="service-owned",
+            ),
+            pytest.param([], id="unowned"),
+        ],
+    )
+    def test_keeps_child_it_does_not_own(
+        self, no_address_body, kopf_info_mock, k8s_customobjects_client_mock, refs
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            self.child(refs)
+        )
+
+        with pytest.raises(NoLoadBalancerAddressError):
+            self.call(no_address_body, NO_ADDRESS_GRACE_PERIOD)
+
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
+        kopf_info_mock.assert_not_called()
+
+    def test_skips_child_already_being_deleted(
+        self, no_address_body, kopf_info_mock, k8s_customobjects_client_mock
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = (
+            self.child(
+                [owner_ref(no_address_body)],
+                deletionTimestamp="2026-12-07T00:00:00Z",
+            )
+        )
+
+        with pytest.raises(NoLoadBalancerAddressError):
+            self.call(no_address_body, NO_ADDRESS_GRACE_PERIOD)
+
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
+        kopf_info_mock.assert_not_called()
+
+    def test_no_child(
+        self, no_address_body, kopf_info_mock, k8s_customobjects_client_mock
+    ):
+        k8s_customobjects_client_mock.get_namespaced_custom_object.return_value = None
+
+        with pytest.raises(NoLoadBalancerAddressError):
+            self.call(no_address_body, NO_ADDRESS_GRACE_PERIOD)
+
+        k8s_customobjects_client_mock.delete_namespaced_custom_object.assert_not_called()
+        kopf_info_mock.assert_not_called()
 
 
 class TestTwingateIngressAnnotationRemoved:

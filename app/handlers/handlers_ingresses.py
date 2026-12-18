@@ -1,3 +1,4 @@
+import datetime as dt
 import hashlib
 
 import kopf
@@ -7,6 +8,8 @@ from kopf import Body
 from app.crds import ResourceType
 from app.handlers.handlers_services import (
     ALLOWED_EXTRA_ANNOTATIONS,
+    ChildOwnership,
+    classify_child_ownership,
     create_or_replace_twingate_resource,
     k8s_delete_twingate_resource,
     k8s_get_twingate_resource,
@@ -23,6 +26,18 @@ INGRESS_RESOURCE_SUFFIX = "-ingress-resource"
 # Object names are DNS subdomains: at most 253 characters.
 MAX_OBJECT_NAME_LENGTH = 253
 NAME_HASH_LENGTH = 10
+
+NO_ADDRESS_RETRY_DELAY = 30
+# How long an annotated Ingress may go without a load balancer address before its
+# TwingateResource is deleted. Without this, the Twingate Resource keeps the last
+# address, which the cloud provider may since have given to something else. The
+# grace period rides out controllers that clear the address briefly, e.g. while
+# they restart.
+NO_ADDRESS_GRACE_PERIOD = dt.timedelta(minutes=5)
+
+
+class NoLoadBalancerAddressError(kopf.TemporaryError):
+    """The Ingress has no load balancer address, either not yet or not anymore."""
 
 
 def ingress_twingate_resource_name(ingress_name: str) -> str:
@@ -81,10 +96,10 @@ def ingress_to_twingate_resource(ingress_body: Body, namespace: str) -> dict:
     # a Twingate Resource at any host or CIDR.
     address = ingress_load_balancer_address(ingress_body)
     if not address:
-        raise kopf.TemporaryError(
+        raise NoLoadBalancerAddressError(
             f"Ingress '{ingress_name}' in namespace '{namespace}' has no load "
-            "balancer address yet.",
-            delay=30,
+            "balancer address.",
+            delay=NO_ADDRESS_RETRY_DELAY,
         )
 
     result: dict = {
@@ -134,13 +149,28 @@ def twingate_ingress_diff_load_balancer(**_):
 @kopf.on.resume(*INGRESS_RESOURCE, annotations={ENABLED_ANNOTATION: "true"})
 @kopf.on.create(*INGRESS_RESOURCE, annotations={ENABLED_ANNOTATION: "true"})
 @kopf.on.update(*INGRESS_RESOURCE, annotations={ENABLED_ANNOTATION: "true"})
-def twingate_ingress_create(body, spec, namespace, meta, logger, reason, retry=0, **_):
+def twingate_ingress_create(
+    body,
+    spec,
+    namespace,
+    meta,
+    logger,
+    reason,
+    retry=0,
+    runtime=dt.timedelta(0),
+    **_,
+):
     logger.info("twingate_ingress_create: %s", body)
 
-    resource_subobject = ingress_to_twingate_resource(body, namespace)
+    kapi = kubernetes.client.CustomObjectsApi()
+    try:
+        resource_subobject = ingress_to_twingate_resource(body, namespace)
+    except NoLoadBalancerAddressError:
+        if runtime >= NO_ADDRESS_GRACE_PERIOD:
+            delete_child_without_address(kapi, body, namespace, logger)
+        raise
     kopf.adopt(resource_subobject)
 
-    kapi = kubernetes.client.CustomObjectsApi()
     existing_resource_object = k8s_get_twingate_resource(
         namespace, resource_subobject["metadata"]["name"], kapi
     )
@@ -153,6 +183,36 @@ def twingate_ingress_create(body, spec, namespace, meta, logger, reason, retry=0
         logger=logger,
         event_reason=f"twingate_ingress_create ({reason.value})",
         retry=retry,
+    )
+
+
+def delete_child_without_address(
+    kapi: kubernetes.client.CustomObjectsApi, body: Body, namespace: str, logger
+) -> None:
+    """Delete the TwingateResource of an Ingress that has lost its address.
+
+    Called on every retry once the grace period is over, so it skips quietly
+    (without an event) a child that's already being deleted or that this Ingress
+    doesn't own. The create path recreates the child once an address is assigned.
+    """
+    name = ingress_twingate_resource_name(body.meta.name)
+    existing = k8s_get_twingate_resource(namespace, name, kapi)
+    if not existing or existing["metadata"].get("deletionTimestamp"):
+        return
+    if classify_child_ownership(existing, body) not in (
+        ChildOwnership.OWNED,
+        ChildOwnership.STALE,
+    ):
+        return
+
+    logger.info("Deleting TwingateResource %s: Ingress has no address", name)
+    k8s_delete_twingate_resource(kapi, namespace, existing)
+    kopf.info(
+        body,
+        reason="twingate_ingress_create",
+        message=f"Deleted TwingateResource {name}: Ingress has had no load balancer "
+        f"address for over {NO_ADDRESS_GRACE_PERIOD}. It will be recreated once "
+        "an address is assigned.",
     )
 
 

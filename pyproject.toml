@@ -40,7 +40,7 @@ pyupgrade = "^3.21.2"
 responses = "^0.26.0"
 ruff = ">=0.15.10,<0.18.0"
 syrupy = ">=5.1,<8.0"
-types-croniter = "^6.2.2.20260408"
+types-croniter = ">=6.2.2.20260408,<9.0.0.0"
 types-requests = "^2.33.0.20260408"
 types-pyyaml = "^6.0.12.20260408"
 

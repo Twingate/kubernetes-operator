@@ -137,10 +137,44 @@ def kubectl_get(resource_type: str, resource_name: str) -> dict:
 
 
 def kubectl_patch(
-    resource: str, patch: dict | list, merge_type: str = "merge"
+    resource: str,
+    patch: dict | list,
+    merge_type: str = "merge",
+    *,
+    subresource: str | None = None,
 ) -> subprocess.CompletedProcess:
+    # `subresource="status"` writes fields only a controller normally sets, e.g. an
+    # Ingress's status.loadBalancer when no ingress controller is running.
     patch_str = json.dumps(patch).decode()
-    return kubectl(f"patch {resource} -p '{patch_str}' --type={merge_type}")
+    subresource_arg = f" --subresource={subresource}" if subresource else ""
+    return kubectl(
+        f"patch {resource} -p '{patch_str}' --type={merge_type}{subresource_arg}"
+    )
+
+
+def kubectl_create_ingress_with_load_balancer(
+    manifest: str, *lb_entries: dict[str, str]
+) -> subprocess.CompletedProcess:
+    """Create an annotated Ingress whose load balancer address is already set.
+
+    Status can't be written on create, and the operator retries an Ingress without
+    a load balancer address only every 30s. So create it with the
+    ``resource.twingate.com`` annotation set to ``"false"``, write
+    ``status.loadBalancer`` as an ingress controller would, then enable it.
+    """
+    obj = json.loads(manifest)
+    name = obj["metadata"]["name"]
+    obj["metadata"].setdefault("annotations", {})["resource.twingate.com"] = "false"
+    kubectl_create(json.dumps(obj).decode())
+    kubectl_patch(
+        f"ingress/{name}",
+        {"status": {"loadBalancer": {"ingress": list(lb_entries)}}},
+        subresource="status",
+    )
+    return kubectl_patch(
+        f"ingress/{name}",
+        {"metadata": {"annotations": {"resource.twingate.com": "true"}}},
+    )
 
 
 # kubectl errors that waiting will not fix. Polling through them would only turn

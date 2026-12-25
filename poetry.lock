@@ -3081,14 +3081,14 @@ files = [
 
 [[package]]
 name = "types-croniter"
-version = "8.0.0.20261217"
+version = "8.0.1.20261222"
 description = "Typing stubs for croniter"
 optional = false
 python-versions = ">=3.10"
 groups = ["dev"]
 files = [
-    {file = "types_croniter-8.0.0.20261217-py3-none-any.whl", hash = "sha256:2da6e8a276d6fc89a63e1411c60b17b95bbe193d39c5a8801cc20f844cfaade5"},
-    {file = "types_croniter-8.0.0.20261217.tar.gz", hash = "sha256:390fc949c10e22a7b154d20cdfdba42e7845df0bb78b84fa9b99f9f020a3334a"},
+    {file = "types_croniter-8.0.1.20261222-py3-none-any.whl", hash = "sha256:85359f3c40e3837072e0b6c4d6896878af25a4933fd23c9feb63211099e1e905"},
+    {file = "types_croniter-8.0.1.20261222.tar.gz", hash = "sha256:3c2896734195c2d0624bf9d008e0f9907c391c4a4e459bf530b8cfb45e6939cf"},
 ]
 
 [[package]]

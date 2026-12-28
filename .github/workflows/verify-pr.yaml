@@ -26,7 +26,7 @@ jobs:
       - name: Checkout main repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Danger
-        uses: danger/danger-js@38162b047b2fcd5f7146a0a87a57a418c4f8cdf8 # v14.2.0
+        uses: danger/danger-js@d68632c882461112ab07f8b95878c46b6dea0a4d # v14.2.2
         if: github.actor != 'dependabot[bot]' && github.actor != 'github-actions[bot]'
         with:
           args: "--failOnErrors --dangerfile ./scripts/dangerfile.js"

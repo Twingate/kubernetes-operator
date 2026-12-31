@@ -3023,18 +3023,21 @@ files = [
 
 [[package]]
 name = "syrupy"
-version = "7.0.4"
+version = "8.0.1"
 description = "Pytest Snapshot Test Utility"
 optional = false
 python-versions = ">=3.11"
 groups = ["dev"]
 files = [
-    {file = "syrupy-7.0.4-py3-none-any.whl", hash = "sha256:c64bb3fab57ba4f2b1d2f0453648fa4e0be423b092582398f8cdf41557bf21af"},
-    {file = "syrupy-7.0.4.tar.gz", hash = "sha256:c800567e58860075a8b1da7743f5eb2f711edb3cf55895207cb897c3948b792a"},
+    {file = "syrupy-8.0.1-py3-none-any.whl", hash = "sha256:e4a4980a89f7f3c65ed1b47b2e753e5e21a2b0593eaa4e92b6cb8b8564ee5d12"},
+    {file = "syrupy-8.0.1.tar.gz", hash = "sha256:6e5c612fd85e7c8fc4f79ad1fae1c0ecdf701900dd267ceab1b85083f7b6a1f5"},
 ]
 
 [package.dependencies]
 pytest = ">=8.0.0"
+
+[package.extras]
+visual = ["pillow (>=10.0.0)", "pixelmatch (>=0.3.0)"]
 
 [[package]]
 name = "tenacity"
@@ -3368,4 +3371,4 @@ propcache = ">=0.2.1"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.14,<3.15"
-content-hash = "4834e4a44db64b635b34986c5e9df8eb6a2dae1c52d2a410821c215d6210b557"
+content-hash = "d12a74cf7d3eed04be5564752ea7d64141ca78bc00d1d8eb8744d3af271ce513"

@@ -3023,18 +3023,21 @@ files = [
 
 [[package]]
 name = "syrupy"
-version = "7.0.4"
+version = "8.0.2"
 description = "Pytest Snapshot Test Utility"
 optional = false
 python-versions = ">=3.11"
 groups = ["dev"]
 files = [
-    {file = "syrupy-7.0.4-py3-none-any.whl", hash = "sha256:c64bb3fab57ba4f2b1d2f0453648fa4e0be423b092582398f8cdf41557bf21af"},
-    {file = "syrupy-7.0.4.tar.gz", hash = "sha256:c800567e58860075a8b1da7743f5eb2f711edb3cf55895207cb897c3948b792a"},
+    {file = "syrupy-8.0.2-py3-none-any.whl", hash = "sha256:8f302b3bec94b0a4c7197b02ad7aefc4c416b94df827d9564ef4dd47dfcd3d86"},
+    {file = "syrupy-8.0.2.tar.gz", hash = "sha256:2dee10fc71fd9976a8c2ec25809482341700f713076180e600986a15832e3d16"},
 ]
 
 [package.dependencies]
 pytest = ">=8.0.0"
+
+[package.extras]
+visual = ["pillow (>=10.0.0)", "pixelmatch (>=0.3.0)"]
 
 [[package]]
 name = "tenacity"
@@ -3081,26 +3084,26 @@ files = [
 
 [[package]]
 name = "types-croniter"
-version = "8.0.1.20261223"
+version = "8.0.1.20261229"
 description = "Typing stubs for croniter"
 optional = false
 python-versions = ">=3.10"
 groups = ["dev"]
 files = [
-    {file = "types_croniter-8.0.1.20261223-py3-none-any.whl", hash = "sha256:156434da96f590062c750a9cdb03fb7994552f5c857936f58e64ba2a822291d7"},
-    {file = "types_croniter-8.0.1.20261223.tar.gz", hash = "sha256:790eccd8ec1812979239361ac4a5a0014a6b00eb1b730d23208c2bf3b89169b4"},
+    {file = "types_croniter-8.0.1.20261229-py3-none-any.whl", hash = "sha256:60f6ec42e3bbe3560bce2e2bebebf0e79a3001bf3dad47b824ee24500e12c6e9"},
+    {file = "types_croniter-8.0.1.20261229.tar.gz", hash = "sha256:168052a794ff3d34b0758651183bec63bceb82bd945b3bc577b3b5d3fe820bf1"},
 ]
 
 [[package]]
 name = "types-pyyaml"
-version = "6.0.12.20261226"
+version = "6.0.12.20261229"
 description = "Typing stubs for PyYAML"
 optional = false
 python-versions = ">=3.10"
 groups = ["dev"]
 files = [
-    {file = "types_pyyaml-6.0.12.20261226-py3-none-any.whl", hash = "sha256:2d7464f60c2ebd63502e8498f3d5dd04c5eb36b22bf2610855ca9a73ed5809c3"},
-    {file = "types_pyyaml-6.0.12.20261226.tar.gz", hash = "sha256:bc72ae110960900c6538e9c1e734d8a79f322479984ed85a1dbd4e0198da20b1"},
+    {file = "types_pyyaml-6.0.12.20261229-py3-none-any.whl", hash = "sha256:2e12e227d5c8715aaa9347c150ea0605b04fbb86d136167cdd54341acc690a6f"},
+    {file = "types_pyyaml-6.0.12.20261229.tar.gz", hash = "sha256:2b66296b12c4d482ef45177a6a3011bc6e2fb75b44cca14e772ceb39a669ffb4"},
 ]
 
 [[package]]
@@ -3368,4 +3371,4 @@ propcache = ">=0.2.1"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.14,<3.15"
-content-hash = "4834e4a44db64b635b34986c5e9df8eb6a2dae1c52d2a410821c215d6210b557"
+content-hash = "d12a74cf7d3eed04be5564752ea7d64141ca78bc00d1d8eb8744d3af271ce513"

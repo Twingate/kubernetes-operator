@@ -1,0 +1,35 @@
+# An annotated Ingress makes the operator create a TwingateResource named
+# "<ingress-name>-ingress-resource", owned by the Ingress. Its address is the
+# Ingress's load balancer (status.loadBalancer.ingress[0].hostname, falling back to
+# ip), and it's kept up to date when the load balancer changes. The generated
+# Resource is a Network resource that allows TCP ports 80 and 443.
+#
+# WARNING: Twingate filters access by address and port, not by HTTP host or path.
+# Ingress controllers that serve many Ingresses from one load balancer (such as
+# ingress-nginx, Traefik, or an AWS ALB IngressGroup) publish the same address on
+# every Ingress. The generated Resource then grants access to every app behind
+# that load balancer, not only this one. Annotate such an Ingress only if everyone
+# allowed to reach it may reach all of those apps. To scope access to one app, give
+# it its own load balancer, or annotate its Service instead.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: my-ingress
+  annotations:
+    resource.twingate.com: "true"
+    # Optional. Same as for Services: name, alias, isBrowserShortcutEnabled,
+    # securityPolicyId, isVisible and syncLabels.
+    resource.twingate.com/alias: "app.example.com"
+spec:
+  ingressClassName: alb
+  rules:
+    - host: app.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: my-service
+                port:
+                  number: 80
